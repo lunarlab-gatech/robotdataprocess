@@ -25,6 +25,8 @@ class SLAMData(Data):
         timing: Runtime breakdown by category, then by the robot identity that produced it
             (see :meth:`load_timing_data`).
         data_size_mb: Estimated communication data size in decimal MB.
+        data_num_objects_sent: Total number of submap objects sent for communication, or ``None`` if
+            any inter-robot pair's data size file doesn't record it.
         mg_match: MG two-stage matcher stage-count/field stats, or ``None`` for non-MG runs.
     """
 
@@ -34,14 +36,15 @@ class SLAMData(Data):
     estimated_trajectories: List[OdometryData]
     alignment_loop_closures: LoopClosureData
     inlier_loop_closures: LoopClosureData
-    timing: Dict[str, Dict[Any, float]]
+    timing: Dict[str, Dict[Any, Any]]
     data_size_mb: float
+    data_num_objects_sent: Optional[int]
     mg_match: Optional[Dict]
 
     def __init__(self, system_params: Any, robot_names: List[str],
                 estimated_trajectories: List[OdometryData],
                 alignment_loop_closures: LoopClosureData, inlier_loop_closures: LoopClosureData,
-                timing: Dict[str, Dict[Any, float]], data_size_mb: float,
+                timing: Dict[str, Dict[Any, Any]], data_size_mb: float, data_num_objects_sent: Optional[int],
                 pre_opt_est_trajectories: Optional[List[OdometryData]] = None,
                 mg_match: Optional[Dict] = None):
         super().__init__(frame_id='')
@@ -52,6 +55,7 @@ class SLAMData(Data):
         self.inlier_loop_closures = inlier_loop_closures
         self.timing = timing
         self.data_size_mb = data_size_mb
+        self.data_num_objects_sent = data_num_objects_sent
         self.pre_opt_est_trajectories = pre_opt_est_trajectories if pre_opt_est_trajectories is not None else []
         self.mg_match = mg_match
 
@@ -82,7 +86,8 @@ class SLAMData(Data):
             sys.path.insert(0, str(mg_root))
 
     @staticmethod
-    def load_system_params(mg_root: Path, dataset_name: str, dataset_seq: str, method: str) -> Any:
+    def load_system_params(mg_root: Path, dataset_name: str, dataset_seq: str, method: str,
+                           param_overrides: Optional[Dict[str, Any]] = None) -> Any:
         """
         Loads the SystemParams for one experiment config, used to reconstruct hash-addressed result
         directories. dataset_name/dataset_seq are stored on the returned SystemParams.
@@ -92,6 +97,8 @@ class SLAMData(Data):
             dataset_name: The dataset used.
             dataset_seq: The dataset version/sequence.
             method: Run name identifying which experiment config to load.
+            param_overrides: Dot-notation param overrides the run was generated with, applied before
+                the result directory hashes are computed; None for none.
 
         Returns:
             The loaded SystemParams.
@@ -99,7 +106,8 @@ class SLAMData(Data):
         SLAMData.ensure_MeronomyGraph_importable(mg_root)
         SystemParams = ModuleImporter.get_module_attribute('MeronomyGraph.params.system_params', 'SystemParams')
 
-        return SystemParams.from_experiment_config(str(mg_root / "params"), dataset_name, dataset_seq, method)
+        return SystemParams.from_experiment_config(str(mg_root / "params"), dataset_name, dataset_seq, method,
+                                                   overrides=param_overrides)
 
     @staticmethod
     def load_est_data(mg_root: Path, system_params: Any,
@@ -210,6 +218,37 @@ class SLAMData(Data):
         return merged_lc, merged_lc_inlier
 
     @staticmethod
+    def _parse_align_runtime(text: str) -> List[float]:
+        """
+        Reads the per-attempt alignment runtimes from a ``<robot_a>_<robot_b>.runtime.txt`` file. The current
+        format has one line per attempt, e.g. ``a_b attempt 2: 4.123456789 load 0.52 0.48 0.40`` (the load
+        averages are ignored); older files have a single ``<label>: <seconds>`` line, read as one attempt.
+
+        Args:
+            text: The runtime file's contents.
+        Returns:
+            List[float]: The seconds of each attempt, in attempt order.
+        """
+
+        # Keep the non-blank lines
+        lines: List[str] = []
+        for line in text.splitlines():
+            if line.strip():
+                lines.append(line.strip())
+
+        # Older format: a single "<label>: <seconds>" line
+        if ' attempt ' not in lines[0]:
+            return [float(lines[0].split(':')[-1])]
+
+        # Current format: "<pair> attempt <n>: <seconds> load <1min> <5min> <15min>" per attempt
+        attempt_seconds: List[float] = []
+        for line in lines:
+            after_colon: str = line.split(':', 1)[1]           # " <seconds> load <1min> <5min> <15min>"
+            seconds_text: str = after_colon.split('load')[0]  # " <seconds> "
+            attempt_seconds.append(float(seconds_text))
+        return attempt_seconds
+
+    @staticmethod
     def load_timing_data(mg_root: Path, system_params: Any,
                             robot_names: List[str], critical_invocation_params: Dict[str, Any]) -> Dict[str, Dict]:
         """
@@ -218,10 +257,10 @@ class SLAMData(Data):
         :meth:`get_timing_totals` can dedup work shared between groups of the same dataset
         without conflating same-named robots from different datasets/sequences.
 
-        Reads each combination's own alignment runtime (``<robot_a>_<robot_b>.runtime.txt``, one line,
-        at that combination's own align result dir), each robot's own mapping runtime
-        (``<robot>.runtime.txt``, at its own mapping result dir), and the offline RPGO runtime
-        (``runtime.txt``, a single value on its last non-empty line, at the rpgo result dir).
+        Reads each combination's own alignment runtime (``<robot_a>_<robot_b>.runtime.txt``, one line per
+        attempt or an older single line, at that combination's own align result dir), each robot's own
+        mapping runtime (``<robot>.runtime.txt``, at its own mapping result dir), and the offline RPGO
+        runtime (``runtime.txt``, a single value on its last non-empty line, at the rpgo result dir).
 
         Args:
             mg_root: Path to the MeronomyGraph repo checkout (with corresponding results).
@@ -230,9 +269,9 @@ class SLAMData(Data):
             critical_invocation_params: Other data-affecting args from the original run invocation.
 
         Returns:
-            Dict with keys ``"align"`` (``{(dataset_name, dataset_seq, robot_a, robot_b): seconds}``,
-            one entry per combination including self-pairs), ``"mapping"``
-            (``{(dataset_name, dataset_seq, robot): seconds}``), and ``"offline_rpgo"``
+            Dict with keys ``"align"`` (``{(dataset_name, dataset_seq, robot_a, robot_b): [seconds per attempt]}``,
+            the measured compute of every attempt run, one entry per combination including self-pairs),
+            ``"mapping"`` (``{(dataset_name, dataset_seq, robot): seconds}``), and ``"offline_rpgo"``
             (``{(dataset_name, dataset_seq, *robot_names): seconds}``).
 
         Raises:
@@ -267,23 +306,28 @@ class SLAMData(Data):
             raise ValueError(f"Empty runtime file for robot group {robot_names}")
 
         dataset_key = (system_params.dataset_name, system_params.dataset_version)
-        align = {(*dataset_key, *pair): float(line.split(':')[-1]) for pair, line in align_lines.items()}
         mapping = {(*dataset_key, rn): float(line.split(':')[-1]) for rn, line in mapping_lines.items()}
         offline_rpgo = {(*dataset_key, *robot_names): float(rpgo_lines[-1])}
+
+        # Alignment: each pair's measured seconds per attempt (the same in every group sharing the pair)
+        align: Dict[Tuple, List[float]] = {}
+        for pair, text in align_lines.items():
+            align[(*dataset_key, *pair)] = SLAMData._parse_align_runtime(text)
 
         return {"align": align, "mapping": mapping, "offline_rpgo": offline_rpgo}
 
     @staticmethod
     def load_data_size(mg_root: Path, system_params: Any,
-                            robot_names: List[str], critical_invocation_params: Dict[str, Any]) -> float:
+                            robot_names: List[str], critical_invocation_params: Dict[str, Any]) -> Tuple[float, Optional[int]]:
         """
         Load the total estimated communication data size (decimal MB, 1 MB = 1,000,000 bytes)
-        for a ROMAN run across a group of robots.
+        and total number of submap objects sent for a ROMAN run across a group of robots.
 
-        Sums ``align.data_size.txt`` (a single ``"Total submap data size (bytes): <value>"``
-        line) across every inter-robot combination within the group -- unlike
-        :meth:`load_timing_data`'s pairing, self-pairs are excluded, since a robot doesn't send
-        itself any data.
+        Sums ``align.data_size.txt`` (one ``"Total submap data size (bytes): <value>"`` line and
+        an optional ``"Total number of objects sent: <value>"`` line) across every inter-robot
+        combination within the group -- unlike :meth:`load_timing_data`'s pairing, self-pairs are
+        excluded, since a robot doesn't send itself any data. If any combination's file lacks the
+        optional line, the group's objects-sent total is ``None``.
 
         Args:
             mg_root: Path to the MeronomyGraph repo checkout (with corresponding results).
@@ -292,10 +336,12 @@ class SLAMData(Data):
             critical_invocation_params: Other data-affecting args from the original run invocation.
 
         Returns:
-            The total data size in decimal MB (not MiB).
+            (total data size in decimal MB (not MiB), total number of objects sent or ``None``).
 
         Raises:
             FileNotFoundError: If any combination's data size file is missing.
+            ValueError: If any combination's data size file has an unrecognized line label, or
+                is missing the data size line.
         """
         SLAMData._assert_sorted_robot_names(robot_names)
         results_root = mg_root / "results"
@@ -310,8 +356,34 @@ class SLAMData(Data):
         if missing:
             raise FileNotFoundError(f"Missing data size file: {missing[0]}")
 
-        total_bytes = sum(float(p.read_text().strip().split(':')[-1]) for p in data_size_paths)
-        return total_bytes / 1_000_000
+        total_bytes = 0.0
+        total_num_objects_sent: Optional[int] = 0
+        for path in data_size_paths:
+            # Each file has one "Total submap data size (bytes): <value>" line and an optional
+            # "Total number of objects sent: <value>" line, in either order.
+            bytes_value: Optional[float] = None
+            num_objects_sent_value: Optional[int] = None
+            for line in path.read_text().strip().splitlines():
+                label, value = line.split(':')
+                label = label.strip()
+                value = value.strip()
+                if label == 'Total submap data size (bytes)':
+                    bytes_value = float(value)
+                elif label == 'Total number of objects sent':
+                    num_objects_sent_value = int(value)
+                else:
+                    raise ValueError(f"Unrecognized line label {label!r} in {path}")
+
+            if bytes_value is None:
+                raise ValueError(f"Data size file {path} is missing the data size line")
+
+            total_bytes += bytes_value
+            if num_objects_sent_value is None or total_num_objects_sent is None:
+                total_num_objects_sent = None
+            else:
+                total_num_objects_sent += num_objects_sent_value
+
+        return total_bytes / 1_000_000, total_num_objects_sent
 
     @staticmethod
     def load_mg_match_stats(mg_root: Path, system_params: Any,
@@ -406,7 +478,8 @@ class SLAMData(Data):
     # =========================================================================
     @classmethod
     def from_MeronomyGraph(cls, mg_root: Path, dataset_name: str, dataset_seq: str, method: str,
-                           robot_names: List[str], critical_invocation_params: Dict[str, Any]) -> 'SLAMData':
+                           robot_names: List[str], critical_invocation_params: Dict[str, Any],
+                           param_overrides: Optional[Dict[str, Any]] = None) -> 'SLAMData':
         """
         Loads a SLAMData instance from a MeronomyGraph result tree, for one run (method) on one
         robot group. This is the only method on this class that accepts unsorted robot_names.
@@ -418,6 +491,7 @@ class SLAMData(Data):
             method: Run name identifying which experiment config to load.
             robot_names: Robot names in this group, in any order.
             critical_invocation_params: Other data-affecting args from the original run invocation.
+            param_overrides: Dot-notation param overrides the run was generated with; None for none.
 
         Returns:
             A populated SLAMData instance. ``pre_opt_est_trajectories`` is ``[]`` if the
@@ -425,7 +499,7 @@ class SLAMData(Data):
         """
         sorted_robot_names = sorted(robot_names)
 
-        system_params = cls.load_system_params(mg_root, dataset_name, dataset_seq, method)
+        system_params = cls.load_system_params(mg_root, dataset_name, dataset_seq, method, param_overrides)
         estimated_trajectories = cls.load_est_data(mg_root, system_params, sorted_robot_names,
                                                    critical_invocation_params)
 
@@ -439,11 +513,12 @@ class SLAMData(Data):
         alignment_loop_closures, inlier_loop_closures = cls.load_LC_data(
             mg_root, system_params, sorted_robot_names, critical_invocation_params)
         timing = cls.load_timing_data(mg_root, system_params, sorted_robot_names, critical_invocation_params)
-        data_size_mb = cls.load_data_size(mg_root, system_params, sorted_robot_names, critical_invocation_params)
+        data_size_mb, data_num_objects_sent = cls.load_data_size(mg_root, system_params, sorted_robot_names,
+                                                                 critical_invocation_params)
         mg_match = cls.load_mg_match_stats(mg_root, system_params, sorted_robot_names, critical_invocation_params)
 
         return cls(system_params, sorted_robot_names, estimated_trajectories,
-                   alignment_loop_closures, inlier_loop_closures, timing, data_size_mb,
+                   alignment_loop_closures, inlier_loop_closures, timing, data_size_mb, data_num_objects_sent,
                    pre_opt_est_trajectories=pre_opt_est_trajectories, mg_match=mg_match)
 
     # =========================================================================
@@ -469,7 +544,7 @@ class SLAMData(Data):
             ValueError: If two instances report different runtimes for the same robot identity,
                 which would mean they came from different underlying results.
         """
-        merged: Dict[str, Dict[Any, float]] = {"align": {}, "mapping": {}, "offline_rpgo": {}}
+        merged: Dict[str, Dict[Any, Any]] = {"align": {}, "mapping": {}, "offline_rpgo": {}}
         for slam_data in slam_data_list:
             for category in merged:
                 for key, seconds in slam_data.timing[category].items():
@@ -478,4 +553,11 @@ class SLAMData(Data):
                                          f"{merged[category][key]} != {seconds}")
                     merged[category][key] = seconds
 
-        return {category: sum(entries.values()) for category, entries in merged.items()}
+        # Each alignment entry is a pair's seconds per attempt, so sum its attempts too
+        align_total: float = 0.0
+        for attempt_seconds in merged["align"].values():
+            align_total += sum(attempt_seconds)
+
+        # Mapping and offline RPGO hold one value per robot / group
+        return {"align": align_total, "mapping": sum(merged["mapping"].values()),
+                "offline_rpgo": sum(merged["offline_rpgo"].values())}

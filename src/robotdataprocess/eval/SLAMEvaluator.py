@@ -1,3 +1,4 @@
+from enum import Enum
 from evo.core.units import Unit
 import fitz
 import math
@@ -5,18 +6,36 @@ import matplotlib
 import matplotlib.gridspec as gridspec
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_pdf import PdfPages
+from matplotlib.patches import Patch
 from multiprocessing import Pool
 import numpy as np
+from operator import attrgetter
 import pandas as pd
 from pathlib import Path
 import re
 from robotdataprocess import LoopClosureData, LoopClosureFilterMode, OdometryData, PathData, TableData
 from robotdataprocess.data_types.SLAMData import SLAMData
-from robotdataprocess.eval.RobotGroup import RobotGroup
+from robotdataprocess.eval.RobotGroup import RobotGroup, RobotGroupViz
 from robotdataprocess.eval.SLAMEvaluatorResult import SLAMResult
+from robotdataprocess.eval.SLAMMethod import SLAMMethod
+from robotdataprocess.utils.conversion_utils import dec_arr_to_float_arr
+from robotdataprocess.utils.latex_utils import escape_latex
+from robotdataprocess.utils.math_utils import max_pairwise_distance
 import seaborn as sns
+import shutil
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
+class FigureOutputLevel(Enum):
+    """
+    How many figures/tables an evaluation writes to disk.
+
+    Attributes:
+        EVERY: Write every figure and table.
+        ESSENTIAL: Write only the essential summary figures/tables.
+    """
+
+    EVERY = 0
+    ESSENTIAL = 1
 
 class SLAMEvaluator:
     """
@@ -45,18 +64,20 @@ class SLAMEvaluator:
         ).T
 
     @staticmethod
-    def make_highlighted_table(raw_df: pd.DataFrame, title: str, color_fn=None, fmt=None,
+    def make_highlighted_table(raw_df: pd.DataFrame, title: str, color_fn=None,
+                    color_fn_by_col: Optional[Dict[str, Callable[[float], Optional[str]]]] = None, fmt=None,
                     emphasis_rankings: bool = True, higher_is_better: bool = True) -> TableData:
         """Resolve a raw numeric DataFrame into a styled TableData, one column at a time.
 
         Missing/suppressed values must be represented as NaN in raw_df; fmt and
         color_fn are responsible for rendering NaN however the caller wants
         (e.g. "---"), since TableData._rank_data_in_Series already excludes NaN
-        from ranking automatically. The table's title is stored in the returned
-        TableData's ``df.attrs["title"]``.
+        from ranking automatically. ``color_fn_by_col`` overrides ``color_fn`` for the
+        columns it names (see :meth:`TableData.format_and_color_cells`). The table's title
+        is stored in the returned TableData's ``df.attrs["title"]``.
         """
         table = TableData.from_DataFrame(raw_df)
-        table.format_and_color_cells(color_fn=color_fn, fmt=fmt)
+        table.format_and_color_cells(color_fn=color_fn, color_fn_by_col=color_fn_by_col, fmt=fmt)
         if emphasis_rankings:
             table.highlight_best_and_worst_results_by_column(higher_is_better=higher_is_better)
         table.df.attrs["title"] = title
@@ -66,11 +87,13 @@ class SLAMEvaluator:
     def _style_combined_columns(raw_df_a: pd.DataFrame, raw_df_b: pd.DataFrame, title: str,
                                 color_fn=None, fmt=None,
                                 highlight: bool = True, higher_is_better: bool = True,
-                                separator: str = '/') -> TableData:
+                                separator: str = '/',
+                                style: TableData.TableStyleName = TableData.TableStyleName.GEORGIA_TECH) -> TableData:
         """Resolve two raw numeric DataFrames into one merged-segment TableData.
 
-        Each column's two values (e.g. successful/total counts) are ranked
-        independently and combined into a single "A<separator>B" cell. The
+        Each column's two values (e.g. successful/total counts) are combined into a single
+        "A<separator>B" cell, with the separator colored by ``style``. Only A is ranked (if
+        ``highlight``); B is display-only (e.g. a total that isn't a measure of quality). The
         table's title is stored in the returned TableData's ``df.attrs["title"]``.
         """
         table_a = TableData.from_DataFrame(raw_df_a)
@@ -79,9 +102,7 @@ class SLAMEvaluator:
             table_a.highlight_best_and_worst_results_by_column(higher_is_better=higher_is_better)
         table_b = TableData.from_DataFrame(raw_df_b)
         table_b.format_and_color_cells(color_fn=color_fn, fmt=fmt)
-        if highlight:
-            table_b.highlight_best_and_worst_results_by_column(higher_is_better=higher_is_better)
-        merged = TableData.merge_TableData(table_a, table_b, separator=separator)
+        merged = TableData.merge_TableData(table_a, table_b, separator=separator, style=style)
         merged.df.attrs["title"] = title
         return merged
 
@@ -112,14 +133,19 @@ class SLAMEvaluator:
         return '-'.join(abbrev(n) for n in names)
 
     @staticmethod
+    def label_to_filename(label: str) -> str:
+        """Converts a group label (which may contain display newlines) into a filename-safe string."""
+        return label.replace('\n', '_')
+
+    @staticmethod
     def make_robot_groups(dataset_name: str, dataset_seq: str,
-                        robot_name_groups: List[Tuple[str, ...]]) -> List[RobotGroup]:
+                        robot_name_groups: List[Tuple[str, ...]], viz_config: RobotGroupViz) -> List[RobotGroup]:
         """
-        Builds ``RobotGroup``\\ s for the common case of one dataset shared by every group, with
-        labels derived from :meth:`group_label`.
+        Builds ``RobotGroup``\\ s for the common case of one dataset (and viz_config) shared by
+        every group, with labels derived from :meth:`group_label`.
         """
         return [RobotGroup(robots=tuple(g), dataset_name=dataset_name, dataset_seq=dataset_seq,
-                        label=SLAMEvaluator.group_label(g))
+                        label=SLAMEvaluator.group_label(g), viz_config=viz_config)
                 for g in robot_name_groups]
 
     # =========================================================================
@@ -131,8 +157,7 @@ class SLAMEvaluator:
         """
         Merges and rigidly aligns per-robot estimated/ground-truth trajectories for a group of
         any size (including a single robot, i.e. self-alignment), without computing any error
-        metrics. Shared by :meth:`calculate_merged_ate`, which computes metrics on top of this,
-        and :meth:`save_merged_ate_figures`, which only needs the aligned trajectories to plot.
+        metrics. Used by :meth:`calculate_merged_ate`, which computes metrics on top of this.
 
         Args:
             robot_names: Robot names in this group, in the same order as
@@ -214,16 +239,103 @@ class SLAMEvaluator:
             for gt_align, est_align in zip(gt_data_align_list, est_data_align_list)
         ]
         
-        return SLAMResult(first_stage_metrics, metrics_dictionary, robot_metrics)
+        return SLAMResult(first_stage_metrics, metrics_dictionary, robot_metrics, est_data_align_list, gt_data_align_list)
 
     # =========================================================================
     # ========================== Table Generation =============================
     # =========================================================================
     @staticmethod
+    def missing_inter_robot_loop_closures(num_inter_lc: int, is_multi_robot: bool) -> bool:
+        """
+        Returns whether a group's merged ATE should be suppressed for lacking inter-robot LC: it has
+        more than one robot and zero inter-robot LC (counting every LC at
+        ``LoopClosureFilterMode.ONLY_INTER_LC``, not only Kimera-RPGO inliers, since a non-inlier
+        LC can still be used to align). Single-robot groups have no inter-robot LC by definition.
+
+        Args:
+            num_inter_lc: Number of inter-robot LC found for the group.
+            is_multi_robot: Whether the group has more than one robot.
+        Returns:
+            bool: True if the group's ATE should be suppressed.
+        """
+        return is_multi_robot and num_inter_lc == 0
+
+    @staticmethod
+    def is_failure(ate: float, threshold_m: float) -> bool:
+        """Returns whether an RMS ATE counts as an alignment failure: NaN (missing or suppressed) or above ``threshold_m``."""
+        return math.isnan(ate) or ate > threshold_m
+
+    @staticmethod
+    def _metric_or_nan_if_suppressed(results: Dict[str, Dict[str, SLAMResult]], run: str, col: str,
+                                     multi_robot_cols: set, metric_fn: Callable[[SLAMResult], Optional[float]]) -> float:
+        """
+        Returns ``metric_fn`` of one run/group's result, or NaN if that cell is suppressed: the
+        metric is None, or the group lacks inter-robot LC (see :meth:`missing_inter_robot_loop_closures`).
+
+        Args:
+            results: ``DatasetSequenceResults`` keyed by run then column.
+            run: Run identifier of the cell.
+            col: Robot-group column label of the cell.
+            multi_robot_cols: Columns whose group has more than one robot, the only ones eligible
+                for the zero-inter-robot-LC suppression.
+            metric_fn: Callable ``(SLAMResult) -> Optional[float]`` extracting the metric.
+        Returns:
+            float: The metric, or NaN if suppressed.
+        Raises:
+            ValueError: If the result, or its ``ONLY_INTER_LC`` stats for a multi-robot group, is missing.
+        """
+        result = results[run].get(col)
+        if result is None:
+            raise ValueError(
+                f"Missing results for run={run!r}, col={col!r} -- every (run, col) pair in "
+                "run_names/cols is expected to already be populated in results by this point.")
+        val = metric_fn(result)
+        is_multi_robot: bool = col in multi_robot_cols
+        num_inter_lc: int = 0
+        if is_multi_robot:
+            lc_stats = result.lc_stats_by_mode.get(LoopClosureFilterMode.ONLY_INTER_LC)
+            if lc_stats is None:
+                raise ValueError(
+                    f"Missing {LoopClosureFilterMode.ONLY_INTER_LC.name} LC stats for run={run!r}, col={col!r} -- "
+                    "expected to always be populated by the LC-filter loop before this table is built.")
+            num_inter_lc = lc_stats['num_loop_closures']
+        suppressed = val is None or SLAMEvaluator.missing_inter_robot_loop_closures(num_inter_lc, is_multi_robot)
+        return float('nan') if suppressed else val
+
+    @staticmethod
+    def compute_failure_threshold(gt_data_lst: List[PathData], extent_fraction: float) -> float:
+        """
+        Returns an RMS ATE failure threshold (m): ``extent_fraction`` of the extent of
+        ``gt_data_lst``, the largest 3D distance between any two positions pooled across all of
+        its trajectories (e.g. the ground truth of every robot in a group).
+
+        Args:
+            gt_data_lst: Ground-truth trajectories whose pooled positions define the extent.
+            extent_fraction: Fraction of the extent used as the threshold (e.g. 0.10).
+        Returns:
+            float: The RMS ATE failure threshold in meters.
+        Raises:
+            ValueError: If ``extent_fraction`` is not positive or ``gt_data_lst`` is empty.
+        """
+        if extent_fraction <= 0:
+            raise ValueError(f"extent_fraction must be positive, got {extent_fraction}.")
+        if len(gt_data_lst) == 0:
+            raise ValueError("gt_data_lst must hold at least one trajectory.")
+
+        points: np.ndarray = np.concatenate([dec_arr_to_float_arr(gt.positions) for gt in gt_data_lst], axis=0)
+        return extent_fraction * max_pairwise_distance(points)
+
+    @staticmethod
+    def _color_fn_by_col_above(cols: List[str], threshold_by_col: Dict[str, float],
+            style: TableData.TableStyleName = TableData.TableStyleName.GEORGIA_TECH) -> Dict[str, Callable[[float], Optional[str]]]:
+        """Map each of ``cols`` to a color_fn that reds NaN or values above that column's ``threshold_by_col`` entry."""
+        return {col: TableData.color_fn_NAVY_RED_missing_or_above(threshold_by_col[col], style=style) for col in cols}
+
+    @staticmethod
     def _save_ate_tables(run_names: List[str], cols: List[str], multi_robot_cols: set,
                         run_display_names: Dict[str, str],
                         results: Dict[str, Dict[str, SLAMResult]],
-                        save_path: Path, ate_threshold_m: float, rot_threshold_deg: float) -> None:
+                        save_path: Path, ate_threshold_by_col: Dict[str, float], rot_threshold_deg: float) -> None:
         """
         Build and save the ATE/RTE summary PDF tables.
 
@@ -231,19 +343,21 @@ class SLAMEvaluator:
         post-optimize merged RMS ATE, post-optimize merged RMS absolute rotation
         angle error, post-optimize merged RMS RTE, and post-optimize merged RMS
         relative rotation angle error — styled so that cells with no loop
-        closures, or a value above ate_threshold_m (translation tables) / above
-        rot_threshold_deg (rotation tables), are highlighted in red. The
-        pre-optimize table is suppressed for multi-robot groups with zero total
-        inter-robot LC; the post-optimize ATE, rotation error, RTE, and relative
-        rotation error tables for multi-robot groups with zero inlier inter-robot
-        LC (both via ``results[...].lc_stats_by_mode``/``lc_inlier_stats_by_mode``
-        at ``LoopClosureFilterMode.ONLY_INTER_LC``). Single-robot (self-alignment) groups
-        are never suppressed on LC grounds, since they have no inter-robot LC by
-        definition.
+        closures, or a value above that column's ate_threshold_by_col entry (ATE tables) /
+        above rot_threshold_deg (absolute rotation table), are highlighted in red. The
+        relative-error tables (RTE, relative rotation) have no threshold, so they are red only
+        when suppressed/NaN. All five
+        tables are suppressed for multi-robot groups with zero total inter-robot
+        LC (via ``results[...].lc_stats_by_mode`` at
+        ``LoopClosureFilterMode.ONLY_INTER_LC``) -- not on Kimera-RPGO inlier count,
+        since a non-inlier LC can still be used by Kimera-RPGO to align. Single-robot
+        (self-alignment) groups are never suppressed on LC grounds, since they have
+        no inter-robot LC by definition.
 
         Each table gets a trailing "Average" column (the row-wise mean across
         the pair columns, ignoring suppressed/NaN pairs), set off from the pair
-        columns by a heavy divider.
+        columns by a heavy divider. ATE-table "Average" cells are red only when NaN, since no
+        single group's threshold applies to them.
 
         Args:
             run_names: Ordered list of run identifiers (e.g. ``["ROMAN", "MG_TS"]``).
@@ -253,38 +367,21 @@ class SLAMEvaluator:
             run_display_names: Maps each run identifier to its display name in the table.
             results: ``DatasetSequenceResults`` keyed by run then column.
             save_path: Destination PDF path.
-            ate_threshold_m: Red-highlight cutoff (m) for the translation-error tables
-                (ATE pre/post-optimize, RTE). Dataset-specific (e.g. smaller for a
-                smaller-area dataset like AirMuseum than for Hercules).
-            rot_threshold_deg: Red-highlight cutoff (deg) for the rotation-error tables
-                (absolute and relative).
+            ate_threshold_by_col: Red-highlight cutoff (m) for each of ``cols`` in the
+                ATE tables (pre/post-optimize).
+            rot_threshold_deg: Red-highlight cutoff (deg) for the absolute rotation error table.
+        Raises:
+            KeyError: If ``ate_threshold_by_col`` is missing one of ``cols``.
         """
-        def make_raw_df(metric_fn, lc_stats_selector) -> pd.DataFrame:
-            def value_fn(run, col):
-                result = results[run].get(col)
-                if result is None:
-                    raise ValueError(
-                        f"Missing results for run={run!r}, col={col!r} -- every (run, col) pair in "
-                        "run_names/cols is expected to already be populated in results by this point.")
-                val = metric_fn(result)
-                no_inter_lc = False
-                if col in multi_robot_cols:
-                    lc_stats = lc_stats_selector(result)
-                    if lc_stats is None:
-                        raise ValueError(
-                            f"Missing {LoopClosureFilterMode.ONLY_INTER_LC.name} LC stats for run={run!r}, col={col!r} -- "
-                            "expected to always be populated by the LC-filter loop before this table is built.")
-                    no_inter_lc = lc_stats['num_loop_closures'] == 0
-                suppressed = val is None or no_inter_lc
-                return float('nan') if suppressed else val
+        def make_raw_df(metric_fn) -> pd.DataFrame:
+            def value_fn(run: str, col: str) -> float:
+                return SLAMEvaluator._metric_or_nan_if_suppressed(results, run, col, multi_robot_cols, metric_fn)
             raw_df = SLAMEvaluator._make_raw_df(run_names, run_display_names, lambda run: cols, value_fn)
             raw_df["Average"] = raw_df.mean(axis=1, skipna=True)
             return raw_df
 
-        inter_lc = lambda r: r.lc_stats_by_mode.get(LoopClosureFilterMode.ONLY_INTER_LC)
-        inter_lc_inlier = lambda r: r.lc_inlier_stats_by_mode.get(LoopClosureFilterMode.ONLY_INTER_LC)
-
-        color_fn_m = TableData.color_fn_NAVY_RED_missing_or_above(ate_threshold_m)
+        color_fn_missing = TableData.color_fn_NAVY_RED_missing_or_above(float('inf'))
+        color_fn_by_col_m = SLAMEvaluator._color_fn_by_col_above(cols, ate_threshold_by_col)
         color_fn_deg = TableData.color_fn_NAVY_RED_missing_or_above(rot_threshold_deg)
         fmt = TableData.fmt_fixed(3)
         # The trailing "Average" column is a summary column, not another pair —
@@ -292,43 +389,118 @@ class SLAMEvaluator:
         heavy_divider_before = lambda col_idx: col_idx == len(cols)
 
         first_stage_ate_table = SLAMEvaluator.make_highlighted_table(
-                    make_raw_df(lambda r: r.first_stage_metrics.APE.translation_part.rmse if r.first_stage_metrics else None, inter_lc),
+                    make_raw_df(lambda r: r.first_stage_metrics.APE.translation_part.rmse if r.first_stage_metrics else None),
                     "Merged RMS ATE (m) — Pre-Optimize",
-                    color_fn=color_fn_m, fmt=fmt, higher_is_better=False)
+                    color_fn=color_fn_missing, color_fn_by_col=color_fn_by_col_m, fmt=fmt, higher_is_better=False)
         ate_table = SLAMEvaluator.make_highlighted_table(
-                    make_raw_df(lambda r: r.merged_metrics.APE.translation_part.rmse, inter_lc_inlier),
+                    make_raw_df(lambda r: r.merged_metrics.APE.translation_part.rmse),
                     "Merged RMS ATE (m)",
-                    color_fn=color_fn_m, fmt=fmt, higher_is_better=False)
+                    color_fn=color_fn_missing, color_fn_by_col=color_fn_by_col_m, fmt=fmt, higher_is_better=False)
         rot_err_table = SLAMEvaluator.make_highlighted_table(
-                    make_raw_df(lambda r: r.merged_metrics.APE.rotation_angle_deg.rmse, inter_lc_inlier),
+                    make_raw_df(lambda r: r.merged_metrics.APE.rotation_angle_deg.rmse),
                     "Merged RMS Absolute Rotation Error (deg)",
                     color_fn=color_fn_deg, fmt=fmt, higher_is_better=False)
         rte_table = SLAMEvaluator.make_highlighted_table(
-                    make_raw_df(lambda r: r.merged_metrics.RPE.translation_part.rmse, inter_lc_inlier),
+                    make_raw_df(lambda r: r.merged_metrics.RPE.translation_part.rmse),
                     "Merged RMS RTE (m) - Δ5m",
-                    color_fn=color_fn_m, fmt=fmt, higher_is_better=False)
+                    color_fn=color_fn_missing, fmt=fmt, higher_is_better=False)
         rel_rot_err_table = SLAMEvaluator.make_highlighted_table(
-                    make_raw_df(lambda r: r.merged_metrics.RPE.rotation_angle_deg.rmse, inter_lc_inlier),
+                    make_raw_df(lambda r: r.merged_metrics.RPE.rotation_angle_deg.rmse),
                     "Merged RMS Relative Rotation Error (deg) - Δ5m",
-                    color_fn=color_fn_deg, fmt=fmt, higher_is_better=False)
+                    color_fn=color_fn_missing, fmt=fmt, higher_is_better=False)
 
         dfs = [first_stage_ate_table, ate_table, rot_err_table, rte_table, rel_rot_err_table]
         save_path.parent.mkdir(parents=True, exist_ok=True)
         TableData.to_pdf(dfs, str(save_path), row_height=2.4, h_pad=0.5, heavy_divider_before=heavy_divider_before)
 
-        color_fn_latex = TableData.color_fn_NAVY_RED_missing_or_above(ate_threshold_m, style=TableData.TableStyleName.LATEX)
-        ate_table.format_and_color_cells(color_fn=color_fn_latex, fmt=fmt)
-        ate_table.highlight_best_and_worst_results_by_column(higher_is_better=False, rank_styles=[TableData.TextStyle.BOLD])
+        color_fn_missing_latex = TableData.color_fn_NAVY_RED_missing_or_above(float('inf'), style=TableData.TableStyleName.LATEX)
+        color_fn_by_col_latex = SLAMEvaluator._color_fn_by_col_above(cols, ate_threshold_by_col, style=TableData.TableStyleName.LATEX)
+        ate_table.format_and_color_cells(color_fn=color_fn_missing_latex, color_fn_by_col=color_fn_by_col_latex, fmt=fmt)
+        ate_table.highlight_best_and_worst_results_by_column(higher_is_better=False)
         ate_table.set_title("Method")
         ate_table.to_latex(str(save_path.parent / f"{save_path.stem}_ate.tex"),
             caption="RMS ATE (m).",
             label="tab:merged_rms_ate")
 
     @staticmethod
+    def _save_robustness_table(run_names: List[str], robot_groups: List[RobotGroup], multi_robot_cols: set,
+                               run_display_names: Dict[str, str],
+                               results: Dict[str, Dict[str, SLAMResult]],
+                               save_path: Path, ate_threshold_by_col: Dict[str, float]) -> None:
+        """
+        Build and save the failure robustness summary table as a PDF and as a standalone ``.tex``
+        (same path with a ``.tex`` suffix), with one row per run and one column per dataset
+        (``RobotGroup.dataset_name``, subheaded by its group count, e.g. "16 pairs"), each cell
+        holding "failures (failure rate %)". A group fails exactly when its ``metrics_table``
+        post-optimize merged RMS ATE cell is red (see :meth:`is_failure`): the ATE is > its
+        ``ate_threshold_by_col`` entry or the cell is suppressed (see :meth:`_metric_or_nan_if_suppressed`).
+
+        Args:
+            run_names: Ordered list of run identifiers.
+            robot_groups: Ordered list of ``RobotGroup``, matching the groups used to build ``results``.
+            multi_robot_cols: Labels of groups with more than one robot, eligible for suppression.
+            run_display_names: Maps each run identifier to its display name in the table.
+            results: ``DatasetSequenceResults`` keyed by run then column.
+            save_path: Destination PDF path.
+            ate_threshold_by_col: RMS ATE (m) above which a group counts as a failure, keyed by group label.
+        Raises:
+            KeyError: If ``ate_threshold_by_col`` is missing a group's label.
+        """
+        # Get dataset names in first-appearance order
+        dataset_names: List[str] = []
+        for group in robot_groups:
+            if group.dataset_name not in dataset_names:
+                dataset_names.append(group.dataset_name)
+
+        # Subheader each dataset with its group count ("pairs" only when every group has two robots)
+        subheader: List[str] = []
+        for dataset_name in dataset_names:
+            group_sizes: List[int] = [len(group.robots) for group in robot_groups if group.dataset_name == dataset_name]
+            subheader.append(f"{len(group_sizes)} {'pairs' if all(size == 2 for size in group_sizes) else 'groups'}")
+
+        # Count each run's failures and total groups per dataset
+        failures: Dict[str, Dict[str, float]] = {}
+        totals: Dict[str, Dict[str, float]] = {}
+        for run in run_names:
+            display_name: str = run_display_names.get(run, run)
+            failures[display_name] = {dataset_name: 0.0 for dataset_name in dataset_names}
+            totals[display_name] = {dataset_name: 0.0 for dataset_name in dataset_names}
+            for group in robot_groups:
+                ate: float = SLAMEvaluator._metric_or_nan_if_suppressed(results, run, group.label, multi_robot_cols,
+                                                    attrgetter("merged_metrics.APE.translation_part.rmse"))
+                if SLAMEvaluator.is_failure(ate, ate_threshold_by_col[group.label]):
+                    failures[display_name][group.dataset_name] += 1
+                totals[display_name][group.dataset_name] += 1
+
+        # Convert to DataFrames (rows are runs) and calculate failure rates
+        failures_df: pd.DataFrame = pd.DataFrame(failures).T
+        totals_df: pd.DataFrame = pd.DataFrame(totals).T
+        failure_rate_df: pd.DataFrame = failures_df / totals_df * 100.0
+
+        # Combine each cell into "failures (failure rate %)", ranking each part independently
+        def make_table(style: TableData.TableStyleName) -> TableData:
+            color_fn = TableData.color_fn_NAVY_RED_missing_or_above(float('inf'), style=style)
+            failures_table = SLAMEvaluator.make_highlighted_table(failures_df, "Method", color_fn=color_fn,
+                                    fmt=TableData.fmt_fixed(0), higher_is_better=False)
+            failure_rate_table = SLAMEvaluator.make_highlighted_table(failure_rate_df, "Method", color_fn=color_fn,
+                                    fmt=TableData.fmt_fixed(1, prefix='(', suffix='%)'), higher_is_better=False)
+            return TableData.merge_TableData(failures_table, failure_rate_table, separator=' ', style=style)
+
+        # The PDF has no subheader row, so stack each subheader under its dataset name instead
+        pdf_table: TableData = make_table(TableData.TableStyleName.GEORGIA_TECH)
+        pdf_table.df.columns = [f"{name}\n{sub}" for name, sub in zip(dataset_names, subheader)]
+        save_path.parent.mkdir(parents=True, exist_ok=True)
+        TableData.to_pdf([pdf_table], str(save_path), row_height=2.4, h_pad=0.5)
+
+        make_table(TableData.TableStyleName.LATEX).to_latex(str(save_path.with_suffix('.tex')),
+            caption="Alignment failures. Best bold, second underlined.", label="tab:robustness",
+            column_format="||l|" + "c|" * len(dataset_names) + "|", use_star_env=False, subheader=subheader)
+
+    @staticmethod
     def _save_ate_split_table(run_names: List[str], robot_groups: List[RobotGroup],
                             run_display_names: Dict[str, str],
                             results: Dict[str, Dict[str, SLAMResult]],
-                            save_path: Path, ate_threshold_m: float) -> None:
+                            save_path: Path, ate_threshold_by_col: Dict[str, float]) -> None:
         """
         Build and save the per-robot RMS ATE/RPE split summary PDF tables.
 
@@ -344,7 +516,10 @@ class SLAMEvaluator:
             run_display_names: Maps each run identifier to its display name in the table.
             results: ``DatasetSequenceResults`` keyed by run then column.
             save_path: Destination PDF path.
-            ate_threshold_m: Red-highlight cutoff (m) for both tables (both are translation-only).
+            ate_threshold_by_col: Red-highlight cutoff (m) for the ATE table, keyed by group label;
+                each robot's column uses its group's cutoff. The RPE table is red only when NaN.
+        Raises:
+            KeyError: If ``ate_threshold_by_col`` is missing a group's label.
         """
         sub_cols = [f"{grp.label}\n{name}" for grp in robot_groups for name in grp.robots]
 
@@ -359,62 +534,81 @@ class SLAMEvaluator:
                 return float('nan') if robot_metrics is None else metric_fn(robot_metrics)
             return SLAMEvaluator._make_raw_df(run_names, run_display_names, lambda run: sub_cols, value_fn)
 
-        color_fn = TableData.color_fn_NAVY_RED_missing_or_above(ate_threshold_m)
+        # Sub-columns are per robot ("<group>\n<robot>"), so map each to its group's threshold
+        threshold_by_subcol: Dict[str, float] = {subcol: ate_threshold_by_col[group_lbl]
+                                                 for subcol, (group_lbl, _) in subcol_group_idx.items()}
+        color_fn_by_col = SLAMEvaluator._color_fn_by_col_above(sub_cols, threshold_by_subcol)
+        color_fn_missing = TableData.color_fn_NAVY_RED_missing_or_above(float('inf'))
         fmt = TableData.fmt_fixed(3)
 
         dfs = [
             SLAMEvaluator.make_highlighted_table(make_raw_df(lambda m: m.APE.translation_part.rmse), "Individual RMS ATE (m)",
-                        color_fn=color_fn, fmt=fmt, higher_is_better=False),
+                        color_fn_by_col=color_fn_by_col, fmt=fmt, higher_is_better=False),
             SLAMEvaluator.make_highlighted_table(make_raw_df(lambda m: m.RPE.translation_part.rmse), "Individual RMS RPE (m) - Δ5m",
-                        color_fn=color_fn, fmt=fmt, higher_is_better=False),
+                        color_fn=color_fn_missing, fmt=fmt, higher_is_better=False),
         ]
         save_path.parent.mkdir(parents=True, exist_ok=True)
         TableData.to_pdf(dfs, str(save_path), row_height=2.4, h_pad=0.5, font_size=8, data_font_size=10)
 
     @staticmethod
-    def save_merged_ate_figures(slam_data: SLAMData, method: str, label: str,
+    def _save_failure_threshold_table(cols: List[str], ate_threshold_by_col: Dict[str, float], save_path: Path) -> None:
+        """
+        Build and save a PDF table with one column per robot group holding that group's RMS ATE
+        failure threshold (m), as used by the metrics and robustness tables.
+
+        Args:
+            cols: Ordered list of robot-group column labels.
+            ate_threshold_by_col: RMS ATE failure threshold (m) keyed by group label.
+            save_path: Destination PDF path.
+        Raises:
+            KeyError: If ``ate_threshold_by_col`` is missing one of ``cols``.
+        """
+        raw_df: pd.DataFrame = pd.DataFrame([ate_threshold_by_col], index=["Threshold"])[cols]
+        table: TableData = SLAMEvaluator.make_highlighted_table(raw_df, "RMS ATE Failure Threshold (m)",
+                                color_fn=TableData.color_fn_NAVY_RED_missing_or_above(float('inf')),
+                                fmt=TableData.fmt_fixed(2), emphasis_rankings=False)
+        save_path.parent.mkdir(parents=True, exist_ok=True)
+        TableData.to_pdf([table], str(save_path), row_height=2.4, h_pad=0.5)
+
+    @staticmethod
+    def save_merged_ate_figures(slam_data: SLAMData, result: SLAMResult, method: str, label: str,
                                 load_gt_data_fn: Callable[[str, List[str]], List[OdometryData]],
-                                base_dir: Path, viz_config: Dict) -> None:
+                                base_dir: Path, viz_config: RobotGroupViz) -> None:
         """
         Generate and save the 2D trajectory and LC-overlay PDFs for one run/group -- the
-        visualization counterpart of :meth:`calculate_merged_ate`, split out so it can be run
-        independently of ATE computation (e.g. sequentially, outside the parallel ``Pool`` used
-        for metrics in :meth:`run_evaluation`).
-
-        Aligns the trajectories the same way :meth:`calculate_merged_ate` does (via
-        :meth:`align_merged_trajectories`), but computes no error metrics.
+        visualization counterpart of :meth:`calculate_merged_ate`, plotting the aligned
+        trajectories it stored on ``result`` so the figures match the reported metrics.
 
         Args:
             slam_data: The loaded data for this run/robot group.
+            result: This run/group's :meth:`calculate_merged_ate` output, holding the aligned trajectories.
             method: Run name, used for figure/file naming only.
             label: This group's column/figure-filename label (``RobotGroup.label``).
             load_gt_data_fn: Callable ``(dataset_seq, robot_names) -> List[OdometryData]``,
-                dataset-specific.
+                dataset-specific. Its full (uncropped) GT is used for the LC error overlay.
             base_dir: Directory under which ``traj/`` and ``<LoopClosureFilterMode.name>/traj_lc/``
                 outputs are saved -- the same one :meth:`run_evaluation` uses for this group's
                 other outputs, not derived from ``slam_data``'s own dataset.
-            viz_config: Dict with keys ``"image_path"``, ``"x_edge"``, ``"robot_name_to_color"``
-                (keyed by display name), and optionally ``"name_map"`` (robot name -> display name;
-                defaults to identity) and ``"yaw_rotation_deg"`` (rotates trajectories about the
-                center of their combined bounding box before plotting against the background
-                image; defaults to 0).
+            viz_config: This group's background-image config.
         """
         robot_names = slam_data.robot_names
-        est_data_lst: List[OdometryData] = slam_data.estimated_trajectories
         gt_data_lst: List[OdometryData] = load_gt_data_fn(slam_data.system_params.dataset_version, robot_names)
-        _, _, est_data_align_list, gt_data_align_list = \
-            SLAMEvaluator.align_merged_trajectories(robot_names, est_data_lst, gt_data_lst)
+        est_data_align_list: List[PathData] = result.est_align_list
+        gt_data_align_list: List[PathData] = result.gt_align_list
 
-        image_path = viz_config["image_path"]
-        x_edge = viz_config["x_edge"]
-        name_map: Dict = viz_config.get("name_map") or {rn: rn for rn in robot_names}
-        robot_name_to_color: Dict = viz_config["robot_name_to_color"]
-        image_extent_offsets = viz_config.get("background_image_extent_offsets")
-        yaw_rotation_deg = viz_config.get("yaw_rotation_deg", 0.0)
+        image_path = viz_config.image_path
+        x_edge = viz_config.image_x_edge
+        name_map: Dict = viz_config.name_map or {rn: rn for rn in robot_names}
+        robot_name_to_color: Dict = viz_config.robot_name_to_color
+        image_extent_offsets = viz_config.image_extent_offsets
+        yaw_rotation_deg = viz_config.yaw_rotation_deg
 
         base_dir = Path(base_dir)
-        traj_dir = base_dir / 'traj'
-        traj_dir.mkdir(parents=True, exist_ok=True)
+        est_and_gt_dir = base_dir / 'traj' / 'est_and_gt' / 'individual_methods'
+        gt_dir = base_dir / 'traj' / 'gt'
+        est_and_gt_dir.mkdir(parents=True, exist_ok=True)
+        gt_dir.mkdir(parents=True, exist_ok=True)
+        file_label: str = SLAMEvaluator.label_to_filename(label)
 
         # Plot the results in 2D (Configuration for Figure 10) — LC-independent, saved once
         dataList  = [d for est, gt in zip(est_data_align_list, gt_data_align_list) for d in (est, gt)]
@@ -425,9 +619,10 @@ class SLAMEvaluator:
                         background_image_path=image_path, background_image_x_edge=x_edge,
                         background_image_extent_offsets=image_extent_offsets,
                         yaw_rotation_deg=yaw_rotation_deg,
-                        save_path=str(traj_dir / f'traj_{label}_{method}.pdf'))
+                        save_path=str(est_and_gt_dir / f'traj_{file_label}_{method}.pdf'))
 
         # Plot only GT in 2D
+        # TODO: Save once per group from the full GT, since this only differs per method in its cropping
         dataList  = gt_data_align_list
         isGTList  = [True] * len(robot_names)
         nameList  = [name_map[rn] for rn in robot_names]
@@ -437,7 +632,7 @@ class SLAMEvaluator:
                         background_image_extent_offsets=image_extent_offsets,
                         gt_color_lightness_range_val=8,
                         yaw_rotation_deg=yaw_rotation_deg,
-                        save_path=str(traj_dir / f'traj_{label}_{method}_onlyGT.pdf'))
+                        save_path=str(gt_dir / f'traj_{file_label}_{method}_onlyGT.pdf'))
 
         # Plot estimated trajectories with LC overlay (no background, no GT), once per LC filter mode.
         gt_dict_display = {name_map[rn]: gt for rn, gt in zip(robot_names, gt_data_lst)}
@@ -457,7 +652,101 @@ class SLAMEvaluator:
             PathData.visualize_2D(est_dataList, est_isGTList, est_colorList, est_nameList, no_background=True, line_width=1.0, show_grid=True,
                             loop_closure_data=lc_data_inlier, lc_line_width=2.0, lc_errors_vmax=2.0,
                             title=f"{method} LC overlaid on trajectory",
-                            save_path=str(traj_lc_dir / f'traj_lc_{label}_{method}.pdf'))
+                            save_path=str(traj_lc_dir / f'traj_lc_{file_label}_{method}.pdf'))
+
+    @staticmethod
+    def _save_all_methods_traj_figure(run_names: List[str], results_by_run: Dict[str, SLAMResult],
+                                      gt_data_lst: List[OdometryData], label: str, viz_config: RobotGroupViz,
+                                      run_to_color: Dict[str, str], run_display_names: Dict[str, str],
+                                      save_dir: Path, clean_style: bool = False) -> None:
+        """
+        Save one 2D figure overlaying every method's aligned estimated trajectories for one group on
+        top of the full GT, with each method's robots all drawn in that method's color, GT in black,
+        and one legend entry per method plus one for GT. ``clean_style`` imitates Figure 10 of the
+        HERCULES paper: no axes or grid, thicker lines in each method's exact color, dotted GT, a
+        scale bar, and a frameless two-row legend above the plot with one color patch per method. Its
+        text is typeset with LaTeX (labels escaped) so the PDF embeds only Type 1 fonts, as papers require.
+
+        Args:
+            run_names: Ordered list of run identifiers to overlay.
+            results_by_run: This group's :class:`SLAMResult` for each run, holding its aligned trajectories.
+            gt_data_lst: This group's full (uncropped) per-robot GT trajectories.
+            label: This group's column/figure-filename label (``RobotGroup.label``).
+            viz_config: This group's background-image config.
+            run_to_color: Maps each run identifier to a hex color.
+            run_display_names: Maps each run identifier to its legend name.
+            save_dir: Directory in which to save ``traj_<label>.pdf``.
+            clean_style: If true, draw in the HERCULES paper (Figure 10) style instead of the default.
+        Raises:
+            RuntimeError: If ``clean_style`` is true but no ``latex`` executable is installed.
+        """
+        dataList: List[PathData] = []
+        isGTList: List[bool] = []
+        colorList: List[str] = []
+        nameList: List[str] = []
+
+        # Add each method's estimated trajectories, with all of its robots sharing one name and color
+        for run in run_names:
+            for est in results_by_run[run].est_align_list:
+                dataList.append(est)
+                isGTList.append(False)
+                colorList.append(run_to_color[run])
+                display_name: str = run_display_names.get(run, run)
+                nameList.append(escape_latex(display_name) if clean_style else display_name)  # Clean style uses LaTeX
+
+        # Add GT last so it draws on top
+        for gt in gt_data_lst:
+            dataList.append(gt)
+            isGTList.append(True)
+            colorList.append("#000000")
+            nameList.append("GT")
+
+        # Clean style typesets text with LaTeX so the PDF embeds only Type 1 fonts (matplotlib embeds Type 3 by default)
+        rc_overrides: Dict[str, Any] = {}
+        if clean_style:
+            if shutil.which("latex") is None:
+                raise RuntimeError("Clean-style figures typeset text with LaTeX to embed only Type 1 fonts, but no "
+                                   "'latex' executable was found; install a TeX distribution (see the installation docs).")
+            rc_overrides = {"text.usetex": True, "font.family": "sans-serif",
+                            "text.latex.preamble": r"\usepackage{helvet}\renewcommand{\familydefault}{\sfdefault}"}
+
+        # usetex is read when each text object is created, so the context covers the whole figure
+        with plt.rc_context(rc_overrides):
+            fig, ax = plt.subplots(1, 1, figsize=(9, 6) if clean_style else None)
+            PathData.visualize_2D(dataList, isGTList, colorList, nameList, no_background=True,
+                            line_width=2.0 if clean_style else 1.0, show_grid=not clean_style,
+                            no_border=clean_style, google_maps_scale_bar=clean_style, google_maps_scale_bar_loc="top-right",
+                            legend=False, label_suffixes=False, ax=ax,
+                            gt_linestyle="dotted" if clean_style else (0, (4, 1.65)), exact_est_colors=clean_style,
+                            background_image_path=viz_config.image_path, background_image_x_edge=viz_config.image_x_edge,
+                            background_image_extent_offsets=viz_config.image_extent_offsets,
+                            yaw_rotation_deg=viz_config.yaw_rotation_deg)
+
+            # Keep one legend entry per method (plus GT) instead of one per robot line
+            handles, labels = ax.get_legend_handles_labels()
+            unique_handles: List[Any] = []
+            unique_labels: List[str] = []
+            for handle, label_text in zip(handles, labels):
+                if label_text not in unique_labels:
+                    unique_handles.append(handle)
+                    unique_labels.append(label_text)
+
+            # Clean style swaps each method's line for a patch in its drawn color, in two frameless rows above the plot
+            if clean_style:
+                unique_handles = [handle if label_text == "GT" else Patch(facecolor=handle.get_color(), edgecolor="none")
+                                  for handle, label_text in zip(unique_handles, unique_labels)]
+
+                # Legends fill column by column, so reorder entries to fill the two rows in order instead
+                ncol: int = math.ceil(len(unique_labels) / 2)
+                order: List[int] = [row * ncol + col for col in range(ncol) for row in range(2) if row * ncol + col < len(unique_labels)]
+                ax.legend([unique_handles[i] for i in order], [unique_labels[i] for i in order], loc="lower center",
+                          bbox_to_anchor=(0.5, 1.0), ncol=ncol, frameon=False, fontsize=13)
+            else:
+                ax.legend(unique_handles, unique_labels)
+
+            save_dir.mkdir(parents=True, exist_ok=True)
+            fig.savefig(str(save_dir / f'traj_{SLAMEvaluator.label_to_filename(label)}.pdf'), format="pdf", bbox_inches="tight", pad_inches=0)
+            plt.close(fig)
 
     @staticmethod
     def _save_timing_table(run_names: List[str], cols: List[str],
@@ -469,7 +758,8 @@ class SLAMEvaluator:
 
         Produces one table per run and robot pair for each of the alignment
         runtime, the mapping runtime, the offline RPGO runtime, and their
-        per-pair total.
+        per-pair total. Also saves a standalone ``.tex`` version of just the
+        alignment runtime table (same path with a ``.tex`` suffix).
 
         Args:
             run_names: Ordered list of run identifiers.
@@ -480,10 +770,13 @@ class SLAMEvaluator:
         """
         def get_val(run: str, col: str, key: str):
             slam_data = slam_data_by_run[run].get(col)
-            entry = SLAMData.get_timing_totals([slam_data]) if slam_data is not None else None
+            if slam_data is None:
+                return None
+
+            entry = SLAMData.get_timing_totals([slam_data])
             if key == "total":
-                return None if entry is None else entry["align"] + entry["mapping"] + entry["offline_rpgo"]
-            return None if entry is None else entry[key]
+                return entry["align"] + entry["mapping"] + entry["offline_rpgo"]
+            return entry[key]
 
         def make_raw_df(key: str) -> pd.DataFrame:
             def value_fn(run, col):
@@ -499,11 +792,12 @@ class SLAMEvaluator:
         # The trailing "Average" column is a summary column, not another pair —
         # set it off from the pair columns with a heavy divider.
         heavy_divider_before = lambda col_idx: col_idx == len(cols)
+        align_df: pd.DataFrame = make_raw_df("align")
 
         dfs = [
             SLAMEvaluator.make_highlighted_table(make_raw_df("mapping"), "Mapping Runtime (s)",
                         color_fn=color_fn, fmt=fmt, higher_is_better=False),
-            SLAMEvaluator.make_highlighted_table(make_raw_df("align"), "Alignment Runtime (s)",
+            SLAMEvaluator.make_highlighted_table(align_df, "Alignment Runtime (s)",
                         color_fn=color_fn, fmt=fmt, higher_is_better=False),
             SLAMEvaluator.make_highlighted_table(make_raw_df("offline_rpgo"), "Offline RPGO Runtime (s)",
                         color_fn=color_fn, fmt=fmt, higher_is_better=False),
@@ -514,16 +808,20 @@ class SLAMEvaluator:
         TableData.to_pdf(dfs, str(save_path), row_height=2.4, h_pad=0.5, style=style,
                         heavy_divider_before=heavy_divider_before)
 
+        latex_color_fn = TableData.color_fn_NAVY_RED_missing_or_above(float('inf'), style=TableData.TableStyleName.LATEX)
+        SLAMEvaluator.make_highlighted_table(align_df, "Method", color_fn=latex_color_fn, fmt=fmt, higher_is_better=False) \
+            .to_latex(str(save_path.with_suffix('.tex')), caption="Alignment Runtime (s).", label="tab:alignment_runtime")
+
     @staticmethod
     def _save_data_size_table(run_names: List[str], cols: List[str],
                             run_display_names: Dict[str, str],
                             slam_data_by_run: Dict[str, Dict[str, SLAMData]],
                             save_path: Path) -> None:
         """
-        Build and save the estimated communication data size summary PDF table.
+        Build and save the estimated communication data size and objects-sent summary PDF tables.
 
-        Also saves a standalone ``.tex`` version of the table (same path with a
-        ``.tex`` suffix), ready to paste into Overleaf.
+        Also saves a standalone ``.tex`` version of both tables (same path with a ``.tex``
+        suffix), ready to paste into Overleaf.
 
         Args:
             run_names: Ordered list of run identifiers.
@@ -532,10 +830,10 @@ class SLAMEvaluator:
             slam_data_by_run: Loaded SLAMData keyed by run then column.
             save_path: Destination PDF path.
         """
-        def make_raw_df() -> pd.DataFrame:
+        def make_raw_df(value_of_slam_data) -> pd.DataFrame:
             def value_fn(run, col):
                 slam_data = slam_data_by_run[run].get(col)
-                v = slam_data.data_size_mb if slam_data is not None else None
+                v = value_of_slam_data(slam_data) if slam_data is not None else None
                 return float('nan') if v is None else v
             raw_df = SLAMEvaluator._make_raw_df(run_names, run_display_names, lambda run: cols, value_fn)
             raw_df["Average"] = raw_df.mean(axis=1, skipna=True)
@@ -543,18 +841,29 @@ class SLAMEvaluator:
 
         style = TableData.TableStyleName.GEORGIA_TECH
         color_fn = TableData.color_fn_NAVY_RED_missing_or_above(float('inf'), style=style)
-        fmt = TableData.fmt_fixed(2)
         # The trailing "Average" column is a summary column, not another pair —
         # set it off from the pair columns with a heavy divider.
         heavy_divider_before = lambda col_idx: col_idx == len(cols)
 
-        data_size_table = SLAMEvaluator.make_highlighted_table(make_raw_df(), "Estimated Communication Data Size (MB)",
-                            color_fn=color_fn, fmt=fmt, higher_is_better=False)
+        data_size_df: pd.DataFrame = make_raw_df(lambda slam_data: slam_data.data_size_mb)
+        num_objects_sent_df: pd.DataFrame = make_raw_df(lambda slam_data: slam_data.data_num_objects_sent)
+        data_size_table = SLAMEvaluator.make_highlighted_table(data_size_df, "Estimated Communication Data Size (MB)",
+            color_fn=color_fn, fmt=TableData.fmt_fixed(2), higher_is_better=False)
+        num_objects_sent_table = SLAMEvaluator.make_highlighted_table(num_objects_sent_df, "Total Number of Objects Sent",
+            color_fn=color_fn, fmt=TableData.fmt_fixed(0), higher_is_better=False)
+
         save_path.parent.mkdir(parents=True, exist_ok=True)
-        TableData.to_pdf([data_size_table], str(save_path), row_height=2.4, h_pad=0.5, style=style,
-                        heavy_divider_before=heavy_divider_before)
-        data_size_table.to_latex(str(save_path.with_suffix('.tex')),
-                                caption="Estimated Communication Data Size (MB)", label="tab:data_size")
+        TableData.to_pdf([data_size_table, num_objects_sent_table], str(save_path), row_height=2.4, h_pad=0.5,
+                        style=style, heavy_divider_before=heavy_divider_before)
+
+        latex_color_fn = TableData.color_fn_NAVY_RED_missing_or_above(float('inf'), style=TableData.TableStyleName.LATEX)
+        tex_path: str = str(save_path.with_suffix('.tex'))
+        SLAMEvaluator.make_highlighted_table(data_size_df, "Method", color_fn=latex_color_fn,
+            fmt=TableData.fmt_fixed(2), higher_is_better=False) \
+            .to_latex(tex_path, caption="Estimated Communication Data Size (MB).", label="tab:data_size")
+        SLAMEvaluator.make_highlighted_table(num_objects_sent_df, "Method", color_fn=latex_color_fn,
+            fmt=TableData.fmt_fixed(0), higher_is_better=False) \
+            .to_latex(tex_path, caption="Total Number of Objects Sent.", label="tab:num_objects_sent", append=True)
 
     @staticmethod
     def _save_lc_tables(run_names: List[str], run_display_names: Dict[str, str],
@@ -564,16 +873,13 @@ class SLAMEvaluator:
         """
         Build and save the LC summary PDF tables.
 
-        Produces four tables: success rate and successful/total counts for all LC
+        Produces four tables: precision and successful/total counts for all LC
         and for inlier LC, across all run names and robot pairs. The all-LC
-        success rate table gets a trailing "Average" column (the row-wise mean
+        precision table gets a trailing "Average" column (the row-wise mean
         across the pair columns, ignoring suppressed/NaN pairs), set off from the
-        pair columns by a heavy divider — matching ``_save_ate_tables``.
-
-        When ``lc_filter`` is ``LoopClosureFilterMode.ALL``, the all-LC success rate and
-        successful/total tables are additionally saved as standalone ``.tex``
-        files (``lc_success_rate_table.tex``, ``lc_successful_total_table.tex``)
-        next to ``save_path``, ready to paste into Overleaf.
+        pair columns by a heavy divider — matching ``_save_ate_tables``. The all-LC
+        precision and successful/total tables are also saved together as a standalone
+        ``.tex`` (same path with a ``.tex`` suffix), ready to paste into Overleaf.
 
         Args:
             run_names: Ordered list of run identifiers.
@@ -604,22 +910,15 @@ class SLAMEvaluator:
         # heavy divider (matches _save_ate_tables).
         heavy_divider_before = lambda col_idx: col_idx == len(list(results[run_names[0]].keys()))
 
-        all_lc_success_rate_table = SLAMEvaluator.make_highlighted_table(make_success_rate_df(all_lc), "LC Success Rate %",
-                    color_fn=color_fn, fmt=percent_fmt)
-        all_lc_successful_total_table = SLAMEvaluator._style_combined_columns(make_raw_df(all_lc, "num_successful_loop_closures"),
-                                make_raw_df(all_lc, "num_loop_closures"),
-                                "LC Successful / Total", color_fn=color_fn, fmt=int_fmt)
-
-        all_lc_success_rate_table_latex = SLAMEvaluator.make_highlighted_table(make_success_rate_df(all_lc), "LC Success Rate %",
-                    color_fn=latex_color_fn, fmt=percent_fmt)
-        all_lc_successful_total_table_latex = SLAMEvaluator._style_combined_columns(make_raw_df(all_lc, "num_successful_loop_closures"),
-                                make_raw_df(all_lc, "num_loop_closures"),
-                                "LC Successful / Total", color_fn=latex_color_fn, fmt=int_fmt)
+        all_lc_precision_df: pd.DataFrame = make_success_rate_df(all_lc)
+        all_lc_successful_df: pd.DataFrame = make_raw_df(all_lc, "num_successful_loop_closures")
+        all_lc_total_df: pd.DataFrame = make_raw_df(all_lc, "num_loop_closures")
 
         dfs = [
-            all_lc_success_rate_table,
-            all_lc_successful_total_table,
-            SLAMEvaluator.make_highlighted_table(make_raw_df(inlier_lc, "success_rate"), "Inlier LC Success Rate %",
+            SLAMEvaluator.make_highlighted_table(all_lc_precision_df, "LC Precision", color_fn=color_fn, fmt=percent_fmt),
+            SLAMEvaluator._style_combined_columns(all_lc_successful_df, all_lc_total_df,
+                                    "LC Successful / Total", color_fn=color_fn, fmt=int_fmt),
+            SLAMEvaluator.make_highlighted_table(make_raw_df(inlier_lc, "success_rate"), "Inlier LC Precision",
                         color_fn=color_fn, fmt=percent_fmt),
             SLAMEvaluator._style_combined_columns(make_raw_df(inlier_lc, "num_successful_loop_closures"),
                                     make_raw_df(inlier_lc, "num_loop_closures"),
@@ -629,11 +928,13 @@ class SLAMEvaluator:
         TableData.to_pdf(dfs, str(save_path), row_height=2.4, h_pad=0.5, style=TableData.TableStyleName.GEORGIA_TECH,
                         heavy_divider_before=heavy_divider_before)
 
-        if lc_filter == LoopClosureFilterMode.ALL:
-            all_lc_success_rate_table_latex.to_latex(str(save_path.parent / 'lc_success_rate_table.tex'),
-                                                caption="LC Success Rate \%", label="tab:lc_success_rate")
-            all_lc_successful_total_table_latex.to_latex(str(save_path.parent / 'lc_successful_total_table.tex'),
-                                                    caption="LC Successful / Total", label="tab:lc_successful_total")
+        tex_path: str = str(save_path.with_suffix('.tex'))
+        mode_name: str = lc_filter.name.lower()
+        SLAMEvaluator.make_highlighted_table(all_lc_precision_df, "Method", color_fn=latex_color_fn, fmt=percent_fmt) \
+            .to_latex(tex_path, caption="LC Precision.", label=f"tab:lc_precision_{mode_name}")
+        SLAMEvaluator._style_combined_columns(all_lc_successful_df, all_lc_total_df, "Method", color_fn=latex_color_fn,
+                                    fmt=int_fmt, style=TableData.TableStyleName.LATEX) \
+            .to_latex(tex_path, caption="LC Successful / Total.", label=f"tab:lc_successful_total_{mode_name}", append=True)
 
     @staticmethod
     def _save_mg_match_histogram_grid_figure(run_names: List[str], run_display_names: Dict[str, str],
@@ -774,7 +1075,8 @@ class SLAMEvaluator:
         save_path.parent.mkdir(parents=True, exist_ok=True)
 
         with PdfPages(str(save_path)) as pp:
-            fig, axes = plt.subplots(2, 1, figsize=(12, 2.4 * 2))
+            width = TableData.default_width([counts_table, percent_table])
+            fig, axes = plt.subplots(2, 1, figsize=(width, 2.4 * 2))
             for ax in axes:
                 ax.axis('off')
             fig.tight_layout(pad=0.0, h_pad=0.5)
@@ -812,10 +1114,10 @@ class SLAMEvaluator:
 
         - **Top-left**: pair name label (golden).
         - **Left**: "After Alignment" — combined all-LC table with columns
-            ``"LC Success Rate %"`` and ``"LC Successful / Total"`` per run.
+            ``"LC Precision"`` and ``"LC Successful / Total"`` per run.
         - **Center**: LC error scatter plot (log-log).
         - **Right**: ``"RMS ATE (m)"`` table (top) followed by "After Kimera-RPGO"
-            — combined inlier-LC table with ``"Inlier LC Success Rate %"`` and
+            — combined inlier-LC table with ``"Inlier LC Precision"`` and
             ``"Inlier LC Successful / Total"`` per run.
 
         Table styling is applied via :meth:`TableData.render_onto_ax`.  Column names
@@ -836,13 +1138,15 @@ class SLAMEvaluator:
             stats_list: Interleaved per-run LC stats dicts as returned by
                 :meth:`LoopClosureData.visualize_error_scatter` (length
                 ``2 * len(run_names)``).  Even indices are all-LC; odd are inlier-LC.
-            results: ``DatasetSequenceResults`` keyed by run then column; the ATE
-                cell is suppressed where ``results[...].lc_inlier_stats_by_mode``
+            results: ``DatasetSequenceResults`` keyed by run then column; for multi-robot
+                ``group``\\ s, the ATE cell is suppressed where ``results[...].lc_stats_by_mode``
                 at ``LoopClosureFilterMode.ONLY_INTER_LC`` has zero loop closures, matching
-                :meth:`ROMANEvaluator._save_ate_tables`.
+                :meth:`ROMANEvaluator._save_ate_tables`. Single-robot (self-alignment) groups
+                are never suppressed on LC grounds, since they have no inter-robot LC by definition.
             run_names: Ordered list of run identifiers.
             save_dir: Directory in which to save ``lc_context_<col>.pdf``.
-            ate_threshold_m: Red-highlight cutoff (m) for the ATE table, matching :meth:`ROMANEvaluator._save_ate_tables`.
+            ate_threshold_m: This group's red-highlight cutoff (m) for the ATE table, matching
+                its column in :meth:`SLAMEvaluator._save_ate_tables`.
         """
         expected_group_indices = [i for i in range(len(run_names)) for _ in range(2)]
         assert group_indices == expected_group_indices, (
@@ -872,9 +1176,9 @@ class SLAMEvaluator:
         ax_ate.axis('off')
 
         # Column name constants matching the PDF table titles
-        COL_SR_ALL     = "LC Success \n Rate %"
+        COL_SR_ALL     = "LC \nPrecision"
         COL_CNT_ALL    = "LC Successful \n/ Total"
-        COL_SR_INL     = "Inlier LC \nSuccess Rate %"
+        COL_SR_INL     = "Inlier LC \nPrecision"
         COL_CNT_INL    = "Inlier LC \nSuccessful / Total"
         COL_ATE        = "RMS ATE (m)"
 
@@ -897,10 +1201,8 @@ class SLAMEvaluator:
             ).reindex(run_names)
 
         def make_combined_col(idx: int, col_name: str) -> TableData:
-            # Only the successful count is ranked; the total is display-only.
-            successful_table = SLAMEvaluator.make_highlighted_table(pd.DataFrame({col_name: successful_series(idx)}), "Method", fmt=int_fmt)
-            total_table = SLAMEvaluator.make_highlighted_table(pd.DataFrame({col_name: total_series(idx)}), "Method", fmt=int_fmt, emphasis_rankings=False)
-            return TableData.merge_TableData(successful_table, total_table)
+            return SLAMEvaluator._style_combined_columns(pd.DataFrame({col_name: successful_series(idx)}),
+                                                         pd.DataFrame({col_name: total_series(idx)}), "Method", fmt=int_fmt)
 
         # Combined tables: one per LC side, columns match PDF table titles
         table_l = SLAMEvaluator.make_highlighted_table(pd.DataFrame({COL_SR_ALL: sr_series(0)}), "Method", fmt=percent_fmt) \
@@ -910,8 +1212,12 @@ class SLAMEvaluator:
 
         def _ate_suppressed(rn: str) -> bool:
             result = results[rn].get(col)
-            lc_stats = result.lc_inlier_stats_by_mode.get(LoopClosureFilterMode.ONLY_INTER_LC) if result is not None else None
-            return (lc_stats or {}).get('num_loop_closures', -1) == 0
+            lc_stats = result.lc_stats_by_mode.get(LoopClosureFilterMode.ONLY_INTER_LC) if result is not None else None
+            if lc_stats is None:
+                raise ValueError(
+                    f"Missing {LoopClosureFilterMode.ONLY_INTER_LC.name} LC stats for run={rn!r}, col={col!r} -- "
+                    "expected to always be populated by the LC-filter loop before this figure is built.")
+            return SLAMEvaluator.missing_inter_robot_loop_closures(lc_stats['num_loop_closures'], len(group) > 1)
 
         def _ate(rn: str) -> Optional[float]:
             result = results[rn].get(col)
@@ -954,7 +1260,7 @@ class SLAMEvaluator:
         table_ate.render_onto_ax(fig, ax_ate, tbl_bbox=_bbox_ate, font_size=16, data_font_size=20)
 
         save_dir.mkdir(parents=True, exist_ok=True)
-        fig.savefig(str(save_dir / f'lc_context_{col}.pdf'), bbox_inches='tight')
+        fig.savefig(str(save_dir / f'lc_context_{SLAMEvaluator.label_to_filename(col)}.pdf'), bbox_inches='tight')
         plt.close(fig)
 
     @staticmethod
@@ -1033,7 +1339,7 @@ class SLAMEvaluator:
                 fontsize=40, fontweight='bold', va='top', color=TableData.get_table_style(TableData.TableStyleName.GEORGIA_TECH).HeaderColor)
 
         save_dir.mkdir(parents=True, exist_ok=True)
-        fig.savefig(str(save_dir / f'lc_side_by_side_{col}.pdf'), bbox_inches='tight')
+        fig.savefig(str(save_dir / f'lc_side_by_side_{SLAMEvaluator.label_to_filename(col)}.pdf'), bbox_inches='tight')
         plt.close(fig)
 
     @staticmethod
@@ -1116,7 +1422,8 @@ class SLAMEvaluator:
                 fontsize=40, fontweight='bold', va='top', color=TableData.get_table_style(TableData.TableStyleName.GEORGIA_TECH).HeaderColor)
 
         save_dir.mkdir(parents=True, exist_ok=True)
-        filename = f'lc_sep_inl_{col}.pdf' if inliers_only else f'lc_sep_{col}.pdf'
+        file_col: str = SLAMEvaluator.label_to_filename(col)
+        filename = f'lc_sep_inl_{file_col}.pdf' if inliers_only else f'lc_sep_{file_col}.pdf'
         fig.savefig(str(save_dir / filename), bbox_inches='tight')
         plt.close(fig)
 
@@ -1148,7 +1455,7 @@ class SLAMEvaluator:
         slide_page = slide_doc.new_page(width=slide_width, height=slide_height)
 
         for i, run_name in enumerate(run_names):
-            src_doc = fitz.open(str(traj_lc_dir / f'traj_lc_{col}_{run_name}.pdf'))
+            src_doc = fitz.open(str(traj_lc_dir / f'traj_lc_{SLAMEvaluator.label_to_filename(col)}_{run_name}.pdf'))
             src_rect = src_doc[0].rect
 
             row, grid_col = divmod(i, ncols)
@@ -1162,7 +1469,7 @@ class SLAMEvaluator:
             src_doc.close()
 
         save_dir.mkdir(parents=True, exist_ok=True)
-        slide_doc.save(str(save_dir / f'traj_lc_comb_{col}.pdf'))
+        slide_doc.save(str(save_dir / f'traj_lc_comb_{SLAMEvaluator.label_to_filename(col)}.pdf'))
         slide_doc.close()
 
     # =========================================================================
@@ -1170,18 +1477,24 @@ class SLAMEvaluator:
     # =========================================================================
 
     @staticmethod
-    def run_evaluation(mg_root: Path, output_dir: Path, run_names: List[str],
+    def run_evaluation(mg_root: Path, output_dir: Path, methods: List[SLAMMethod],
                         robot_groups: List[RobotGroup],
                         critical_invocation_params: Dict[str, Any],
                         figures_base_dir: Path,
                         load_gt_data_fn: Callable[[str, List[str]], List[OdometryData]],
-                        viz_config: Dict,
-                        ate_threshold_m: float, rot_threshold_deg: float = 10.0) -> None:
+                        *, failure_extent_fraction: float, rot_threshold_deg: float = 10.0,
+                        figure_output_level: FigureOutputLevel = FigureOutputLevel.EVERY) -> None:
         """
         Generate all evaluation figures and tables for one grouping -- each ``RobotGroup`` names
-        its own dataset, so one call can group results across several datasets/sequences (e.g.
-        the Kimera-Multi paper's per-robot-count groupings). Use :meth:`make_robot_groups` for
-        the common case of one dataset shared by every group.
+        its own dataset and its own background-image ``viz_config``, so one call can group results
+        across several datasets/sequences (e.g. the Kimera-Multi paper's per-robot-count groupings,
+        or several dataset sequences that each need their own background image). Use
+        :meth:`make_robot_groups` for the common case of one dataset (and viz_config) shared by
+        every group. With ``figure_output_level=FigureOutputLevel.ESSENTIAL``, only the grouping-root
+        summary tables, the ``traj/est_and_gt/all_methods/`` and ``all_methods_clean/`` figures, and one ``lc_tables.pdf``/``lc_tables.tex``
+        per ``LoopClosureFilterMode`` are written, skipping every other per-group figure
+        (``traj/est_and_gt/individual_methods/``, ``traj/gt/``, ``traj_lc/``, ``lc/``, ``lc_success_rate/``,
+        ``lc_with_context/``, ``lc_side_by_side/``, ``lc_sep/``, ``lc_sep_inl/``, ``traj_lc_comb/``).
 
         For each robot group across all run names:
         - Loads its :class:`SLAMData` and computes merged RMS ATE (pre- and post-optimize) in parallel.
@@ -1194,29 +1507,39 @@ class SLAMEvaluator:
         Args:
             mg_root: Path to the MeronomyGraph repo checkout (with corresponding results).
             output_dir: Path, relative to ``figures_base_dir``, under which this grouping's outputs are saved.
-            run_names: Ordered list of run/method identifiers to evaluate.
+            methods: Ordered list of ``SLAMMethod`` to evaluate (the table rows), each with a unique name.
             robot_groups: Explicit list of ``RobotGroup`` to evaluate.
             critical_invocation_params: Other data-affecting args from the original run invocation.
             figures_base_dir: Directory under which ``<output_dir>/`` outputs are saved.
             load_gt_data_fn: Callable ``(dataset_seq, robot_names) -> List[OdometryData]``, dataset-specific.
-            viz_config: Dict forwarded to :meth:`SLAMEvaluator.save_merged_ate_figures` (see its docstring).
-            ate_threshold_m: Red-highlight cutoff (m) for every translation-error table.
-            rot_threshold_deg: Red-highlight cutoff (deg) for every rotation-error table. Defaults to 10.
+            failure_extent_fraction: Each group's RMS ATE failure threshold is this fraction of its
+                ground-truth extent (see :meth:`compute_failure_threshold`). That threshold is the
+                red-highlight cutoff for the group's ATE cells, and the RMS ATE above which the group
+                counts as a failure in ``robustness_table.pdf``. Keyword-only.
+            rot_threshold_deg: Red-highlight cutoff (deg) for the absolute rotation error table. Defaults to 10.
+            figure_output_level: Whether to write every figure/table or only the essential ones.
 
         Outputs saved under ``<figures_base_dir>/<output_dir>/``:
         - ``metrics_table.pdf``  — pre/post-optimize RMS ATE, absolute/relative rotation error, and RTE summary tables
+        - ``robustness_table.pdf`` — per-dataset failure count and rate, from the post-optimize RMS ATE;
+            ``robustness_table.tex`` — standalone LaTeX version
+        - ``failure_thresholds.pdf`` — each group's RMS ATE failure threshold (m)
         - ``ate_split_table.pdf`` — per-robot RMS ATE/RPE summary tables, one column per
             robot in each group
-        - ``timing_table.pdf``   — alignment/offline RPGO/total runtime summary tables
-        - ``data_size_table.pdf``, ``data_size_table.tex`` — estimated communication data size (MB) summary table
+        - ``timing_table.pdf``   — alignment/offline RPGO/total runtime summary tables;
+            ``timing_table.tex`` — standalone LaTeX version of the alignment runtime table
+        - ``data_size_table.pdf`` — estimated communication data size (MB) and total objects sent
+            summary tables; ``data_size_table.tex`` — standalone LaTeX version of both tables
         - ``mg_match_table.pdf`` — MG two-stage matcher stage-count summary table
-        - ``traj/``              — per-group estimated vs. GT trajectory plots
+        - ``traj/est_and_gt/individual_methods/`` — per-group, per-method estimated vs. GT trajectory plots
+        - ``traj/est_and_gt/all_methods/``        — per-group overlay of every method's estimated trajectories on GT
+        - ``traj/est_and_gt/all_methods_clean/``  — the same overlays in the HERCULES paper (Figure 10) style
+        - ``traj/gt/``                            — per-group, per-method GT-only trajectory plots
 
         Outputs saved under ``<figures_base_dir>/<output_dir>/<LoopClosureFilterMode.name>/``, once per LC filter mode:
-        - ``lc_tables.pdf``      — LC success rate and count summary tables
-        - ``lc_success_rate_table.tex``, ``lc_successful_total_table.tex`` — under
-            ``LoopClosureFilterMode.ALL`` only, standalone LaTeX versions of the all-LC
-            success rate and successful/total tables
+        - ``lc_tables.pdf``      — LC precision and count summary tables
+        - ``lc_tables.tex``      — standalone LaTeX versions of the all-LC precision and
+            successful/total tables
         - ``lc/<group>.pdf``     — per-group LC error scatter plots
         - ``lc_success_rate/``   — per-group LC success rate plots
         - ``lc_with_context/``   — per-group composite slide figures
@@ -1237,24 +1560,25 @@ class SLAMEvaluator:
         if collisions:
             raise ValueError(f"group_label collisions for {output_dir}: {collisions}")
 
+        # Methods are keyed by name below as well, so a repeated name would also silently overwrite results
+        run_names: List[str] = [method.name for method in methods]
+        duplicate_run_names = sorted({name for name in run_names if run_names.count(name) > 1})
+        if duplicate_run_names:
+            raise ValueError(f"Duplicate method names for {output_dir}: {duplicate_run_names}")
+
         # Force the headless Agg backend regardless of whatever backend an earlier import may have
         # already selected -- safe here since this function never shows interactive figures (every
         # plot is saved via save_path), and avoids any attempt to open a display.
         matplotlib.use("Agg", force=True)
 
         # Define mapping between run name and display name
-        run_display_names = {
-            "ROMAN": "ROMAN (HERCULES replication)",
-            "ROMAN_O": "ROMAN",
-            "ROMAN_NM": "NM + ROMAN",
-            "MG": "MeronomyGraph (Holonym Matching Only)",
-            "MG_TS": "MeronomyGraph"
-        }
+        run_display_names: Dict[str, str] = {method.name: method.display_name for method in methods}
 
         # Load every run/group's data, then compute its RMS ATE, both in parallel
-        load_tasks = [(mg_root, group.dataset_name, group.dataset_seq, run_name, list(group.robots), critical_invocation_params)
+        load_tasks = [(mg_root, group.dataset_name, group.dataset_seq, method.base_param_config, list(group.robots),
+                       critical_invocation_params, method.param_overrides)
                 for group in robot_groups
-                for run_name in run_names]
+                for method in methods]
         task_row_col = [(run_name, group.label) for group in robot_groups for run_name in run_names]
 
         # Must happen here in the parent (not only inside the forked workers) so unpickling
@@ -1274,14 +1598,29 @@ class SLAMEvaluator:
             results[run_name][col] = result
 
         base_dir = Path(figures_base_dir) / output_dir
+        group_by_label: Dict[str, RobotGroup] = {group.label: group for group in robot_groups}
 
         # Save trajectory/LC-overlay figures sequentially (not via Pool -- unlike ATE
         # computation, this touches matplotlib, which isn't safe to fan out across
         # worker processes with an interactive backend).
-        for run_name in run_names:
-            for col, slam_data in slam_data_by_run[run_name].items():
-                SLAMEvaluator.save_merged_ate_figures(slam_data, run_name, col, load_gt_data_fn,
-                                                      base_dir, viz_config)
+        if figure_output_level == FigureOutputLevel.EVERY:
+            for run_name in run_names:
+                for col, slam_data in slam_data_by_run[run_name].items():
+                    SLAMEvaluator.save_merged_ate_figures(slam_data, results[run_name][col], run_name, col,
+                                                          load_gt_data_fn, base_dir, group_by_label[col].viz_config)
+
+        # Overlay every method's trajectories per group (at every figure output level), and compute each
+        # group's failure threshold from the same GT load
+        # TODO: Load each group's GT once and pass it to calculate_merged_ate, save_merged_ate_figures, and the LC loop, which each reload it
+        run_to_color: Dict[str, str] = {method.name: method.color for method in methods}
+        ate_threshold_by_col: Dict[str, float] = {}
+        for group in robot_groups:
+            gt_data_lst: List[OdometryData] = load_gt_data_fn(group.dataset_seq, list(group.robots))
+            ate_threshold_by_col[group.label] = SLAMEvaluator.compute_failure_threshold(gt_data_lst, failure_extent_fraction)
+            for clean_style, dir_name in ((False, 'all_methods'), (True, 'all_methods_clean')):
+                SLAMEvaluator._save_all_methods_traj_figure(run_names, {run: results[run][group.label] for run in run_names},
+                                        gt_data_lst, group.label, group.viz_config, run_to_color, run_display_names,
+                                        base_dir / 'traj' / 'est_and_gt' / dir_name, clean_style=clean_style)
 
         # Define group column names
         cols = [group.label for group in robot_groups]
@@ -1304,10 +1643,11 @@ class SLAMEvaluator:
         # suppression logic in _generate_lc_context_figure across all modes.
         for lc_filter in sorted(LoopClosureFilterMode, key=lambda m: m != LoopClosureFilterMode.ONLY_INTER_LC):
             mode_dir = base_dir / lc_filter.name
-            subdirs = {name: mode_dir / name for name in
-                    ('lc', 'lc_success_rate', 'lc_with_context', 'lc_side_by_side', 'lc_sep', 'lc_sep_inl', 'traj_lc', 'traj_lc_comb')}
-            for subdir in subdirs.values():
-                subdir.mkdir(parents=True, exist_ok=True)
+            if figure_output_level == FigureOutputLevel.EVERY:
+                subdirs = {name: mode_dir / name for name in
+                        ('lc', 'lc_success_rate', 'lc_with_context', 'lc_side_by_side', 'lc_sep', 'lc_sep_inl', 'traj_lc', 'traj_lc_comb')}
+                for subdir in subdirs.values():
+                    subdir.mkdir(parents=True, exist_ok=True)
 
             # For each group...
             for group in robot_groups:
@@ -1328,30 +1668,34 @@ class SLAMEvaluator:
                     labels_list.extend([run_name, run_name + " [Inliers]"])
                     group_indices.extend([i, i])
 
+                is_every = figure_output_level == FigureOutputLevel.EVERY
                 _, stats = LoopClosureData.visualize_error_scatter(
                     lc_data_list, labels_list, group_indices=group_indices,
-                    max_rotation_frac=1.0, max_translation_frac=1.0,
-                    show_plots=False, save_path=str(subdirs['lc'] / f'lc_{group.label}.pdf'))
+                    max_rotation_frac=1.0, max_translation_frac=1.0, show_plots=False,
+                    save_path=str(subdirs['lc'] / f'lc_{SLAMEvaluator.label_to_filename(group.label)}.pdf') if is_every else None)
 
-                fig_sr = LoopClosureData.visualize_success_rate(
-                    lc_data_list[::2], labels_list[::2], show_plots=False,
-                    max_translation_frac=0.01, max_rotation_frac=0.035, include_rate_plots=False)
-                fig_sr.savefig(str(subdirs['lc_success_rate'] / f'lc_{group.label}_success_rate.pdf'))
-                plt.close(fig_sr)
+                if is_every:
+                    fig_sr = LoopClosureData.visualize_success_rate(
+                        lc_data_list[::2], labels_list[::2], show_plots=False,
+                        max_translation_frac=0.01, max_rotation_frac=0.035, include_rate_plots=False)
+                    fig_sr.savefig(str(subdirs['lc_success_rate'] / f'lc_{SLAMEvaluator.label_to_filename(group.label)}_success_rate.pdf'))
+                    plt.close(fig_sr)
 
                 for i, run_name in enumerate(run_names):
                     results[run_name][group.label].lc_stats_by_mode[lc_filter] = stats[2 * i]
                     results[run_name][group.label].lc_inlier_stats_by_mode[lc_filter] = stats[2 * i + 1]
 
-                SLAMEvaluator._save_lc_context_figure(group.robots, group.label, lc_data_list, labels_list, group_indices,
-                                            stats, results, run_names, subdirs['lc_with_context'], ate_threshold_m)
-                SLAMEvaluator._save_lc_side_by_side_figure(group.robots, group.label, lc_data_list, labels_list, group_indices,
-                                                run_names, subdirs['lc_side_by_side'])
-                SLAMEvaluator._save_lc_sep_figure(group.robots, group.label, lc_data_list, labels_list, group_indices,
-                                        run_names, run_display_names, subdirs['lc_sep'])
-                SLAMEvaluator._save_lc_sep_figure(group.robots, group.label, lc_data_list, labels_list, group_indices,
-                                        run_names, run_display_names, subdirs['lc_sep_inl'], inliers_only=True)
-                SLAMEvaluator._save_traj_lc_comb_figure(group.label, run_names, subdirs['traj_lc'], subdirs['traj_lc_comb'])
+                if is_every:
+                    SLAMEvaluator._save_lc_context_figure(group.robots, group.label, lc_data_list, labels_list, group_indices,
+                                                stats, results, run_names, subdirs['lc_with_context'],
+                                                ate_threshold_by_col[group.label])
+                    SLAMEvaluator._save_lc_side_by_side_figure(group.robots, group.label, lc_data_list, labels_list, group_indices,
+                                                    run_names, subdirs['lc_side_by_side'])
+                    SLAMEvaluator._save_lc_sep_figure(group.robots, group.label, lc_data_list, labels_list, group_indices,
+                                            run_names, run_display_names, subdirs['lc_sep'])
+                    SLAMEvaluator._save_lc_sep_figure(group.robots, group.label, lc_data_list, labels_list, group_indices,
+                                            run_names, run_display_names, subdirs['lc_sep_inl'], inliers_only=True)
+                    SLAMEvaluator._save_traj_lc_comb_figure(group.label, run_names, subdirs['traj_lc'], subdirs['traj_lc_comb'])
 
             SLAMEvaluator._save_lc_tables(run_names, run_display_names, results, lc_filter, mode_dir / 'lc_tables.pdf')
 
@@ -1361,8 +1705,11 @@ class SLAMEvaluator:
         # Single-robot groups have no inter-robot LC by definition, so they're excluded from suppression.
         multi_robot_cols = {group.label for group in robot_groups if len(group.robots) > 1}
         SLAMEvaluator._save_ate_tables(run_names, cols, multi_robot_cols, run_display_names, results, base_dir / 'metrics_table.pdf',
-                        ate_threshold_m, rot_threshold_deg)
+                        ate_threshold_by_col, rot_threshold_deg)
+        SLAMEvaluator._save_robustness_table(run_names, robot_groups, multi_robot_cols, run_display_names, results,
+                                             base_dir / 'robustness_table.pdf', ate_threshold_by_col)
+        SLAMEvaluator._save_failure_threshold_table(cols, ate_threshold_by_col, base_dir / 'failure_thresholds.pdf')
 
         # Per-robot RMS ATE/RPE split, also LC-independent and saved once at the grouping root.
         SLAMEvaluator._save_ate_split_table(run_names, robot_groups, run_display_names, results,
-                            base_dir / 'ate_split_table.pdf', ate_threshold_m)
+                            base_dir / 'ate_split_table.pdf', ate_threshold_by_col)
