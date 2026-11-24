@@ -19,8 +19,10 @@ from robotdataprocess.eval.RobotGroup import RobotGroup, RobotGroupViz
 from robotdataprocess.eval.SLAMEvaluatorResult import SLAMResult
 from robotdataprocess.eval.SLAMMethod import SLAMMethod
 from robotdataprocess.utils.conversion_utils import dec_arr_to_float_arr
+from robotdataprocess.utils.latex_utils import escape_latex
 from robotdataprocess.utils.math_utils import max_pairwise_distance
 import seaborn as sns
+import shutil
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 class FigureOutputLevel(Enum):
@@ -662,7 +664,8 @@ class SLAMEvaluator:
         top of the full GT, with each method's robots all drawn in that method's color, GT in black,
         and one legend entry per method plus one for GT. ``clean_style`` imitates Figure 10 of the
         HERCULES paper: no axes or grid, thicker lines in each method's exact color, dotted GT, a
-        scale bar, and a frameless two-row legend above the plot with one color patch per method.
+        scale bar, and a frameless two-row legend above the plot with one color patch per method. Its
+        text is typeset with LaTeX (labels escaped) so the PDF embeds only Type 1 fonts, as papers require.
 
         Args:
             run_names: Ordered list of run identifiers to overlay.
@@ -674,6 +677,8 @@ class SLAMEvaluator:
             run_display_names: Maps each run identifier to its legend name.
             save_dir: Directory in which to save ``traj_<label>.pdf``.
             clean_style: If true, draw in the HERCULES paper (Figure 10) style instead of the default.
+        Raises:
+            RuntimeError: If ``clean_style`` is true but no ``latex`` executable is installed.
         """
         dataList: List[PathData] = []
         isGTList: List[bool] = []
@@ -686,7 +691,8 @@ class SLAMEvaluator:
                 dataList.append(est)
                 isGTList.append(False)
                 colorList.append(run_to_color[run])
-                nameList.append(run_display_names.get(run, run))
+                display_name: str = run_display_names.get(run, run)
+                nameList.append(escape_latex(display_name) if clean_style else display_name)  # Clean style uses LaTeX
 
         # Add GT last so it draws on top
         for gt in gt_data_lst:
@@ -695,41 +701,52 @@ class SLAMEvaluator:
             colorList.append("#000000")
             nameList.append("GT")
 
-        fig, ax = plt.subplots(1, 1, figsize=(9, 6) if clean_style else None)
-        PathData.visualize_2D(dataList, isGTList, colorList, nameList, no_background=True,
-                        line_width=2.0 if clean_style else 1.0, show_grid=not clean_style,
-                        no_border=clean_style, google_maps_scale_bar=clean_style, google_maps_scale_bar_loc="top-right",
-                        legend=False, label_suffixes=False, ax=ax,
-                        gt_linestyle="dotted" if clean_style else (0, (4, 1.65)), exact_est_colors=clean_style,
-                        background_image_path=viz_config.image_path, background_image_x_edge=viz_config.image_x_edge,
-                        background_image_extent_offsets=viz_config.image_extent_offsets,
-                        yaw_rotation_deg=viz_config.yaw_rotation_deg)
-
-        # Keep one legend entry per method (plus GT) instead of one per robot line
-        handles, labels = ax.get_legend_handles_labels()
-        unique_handles: List[Any] = []
-        unique_labels: List[str] = []
-        for handle, label_text in zip(handles, labels):
-            if label_text not in unique_labels:
-                unique_handles.append(handle)
-                unique_labels.append(label_text)
-
-        # Clean style swaps each method's line for a patch in its drawn color, in two frameless rows above the plot
+        # Clean style typesets text with LaTeX so the PDF embeds only Type 1 fonts (matplotlib embeds Type 3 by default)
+        rc_overrides: Dict[str, Any] = {}
         if clean_style:
-            unique_handles = [handle if label_text == "GT" else Patch(facecolor=handle.get_color(), edgecolor="none")
-                              for handle, label_text in zip(unique_handles, unique_labels)]
+            if shutil.which("latex") is None:
+                raise RuntimeError("Clean-style figures typeset text with LaTeX to embed only Type 1 fonts, but no "
+                                   "'latex' executable was found; install a TeX distribution (see the installation docs).")
+            rc_overrides = {"text.usetex": True, "font.family": "sans-serif",
+                            "text.latex.preamble": r"\usepackage{helvet}\renewcommand{\familydefault}{\sfdefault}"}
 
-            # Legends fill column by column, so reorder entries to fill the two rows in order instead
-            ncol: int = math.ceil(len(unique_labels) / 2)
-            order: List[int] = [row * ncol + col for col in range(ncol) for row in range(2) if row * ncol + col < len(unique_labels)]
-            ax.legend([unique_handles[i] for i in order], [unique_labels[i] for i in order], loc="lower center",
-                      bbox_to_anchor=(0.5, 1.0), ncol=ncol, frameon=False, fontsize=13)
-        else:
-            ax.legend(unique_handles, unique_labels)
+        # usetex is read when each text object is created, so the context covers the whole figure
+        with plt.rc_context(rc_overrides):
+            fig, ax = plt.subplots(1, 1, figsize=(9, 6) if clean_style else None)
+            PathData.visualize_2D(dataList, isGTList, colorList, nameList, no_background=True,
+                            line_width=2.0 if clean_style else 1.0, show_grid=not clean_style,
+                            no_border=clean_style, google_maps_scale_bar=clean_style, google_maps_scale_bar_loc="top-right",
+                            legend=False, label_suffixes=False, ax=ax,
+                            gt_linestyle="dotted" if clean_style else (0, (4, 1.65)), exact_est_colors=clean_style,
+                            background_image_path=viz_config.image_path, background_image_x_edge=viz_config.image_x_edge,
+                            background_image_extent_offsets=viz_config.image_extent_offsets,
+                            yaw_rotation_deg=viz_config.yaw_rotation_deg)
 
-        save_dir.mkdir(parents=True, exist_ok=True)
-        fig.savefig(str(save_dir / f'traj_{SLAMEvaluator.label_to_filename(label)}.pdf'), format="pdf", bbox_inches="tight", pad_inches=0)
-        plt.close(fig)
+            # Keep one legend entry per method (plus GT) instead of one per robot line
+            handles, labels = ax.get_legend_handles_labels()
+            unique_handles: List[Any] = []
+            unique_labels: List[str] = []
+            for handle, label_text in zip(handles, labels):
+                if label_text not in unique_labels:
+                    unique_handles.append(handle)
+                    unique_labels.append(label_text)
+
+            # Clean style swaps each method's line for a patch in its drawn color, in two frameless rows above the plot
+            if clean_style:
+                unique_handles = [handle if label_text == "GT" else Patch(facecolor=handle.get_color(), edgecolor="none")
+                                  for handle, label_text in zip(unique_handles, unique_labels)]
+
+                # Legends fill column by column, so reorder entries to fill the two rows in order instead
+                ncol: int = math.ceil(len(unique_labels) / 2)
+                order: List[int] = [row * ncol + col for col in range(ncol) for row in range(2) if row * ncol + col < len(unique_labels)]
+                ax.legend([unique_handles[i] for i in order], [unique_labels[i] for i in order], loc="lower center",
+                          bbox_to_anchor=(0.5, 1.0), ncol=ncol, frameon=False, fontsize=13)
+            else:
+                ax.legend(unique_handles, unique_labels)
+
+            save_dir.mkdir(parents=True, exist_ok=True)
+            fig.savefig(str(save_dir / f'traj_{SLAMEvaluator.label_to_filename(label)}.pdf'), format="pdf", bbox_inches="tight", pad_inches=0)
+            plt.close(fig)
 
     @staticmethod
     def _save_timing_table(run_names: List[str], cols: List[str],

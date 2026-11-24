@@ -12,6 +12,7 @@ from matplotlib.table import Cell, Table
 from matplotlib.text import Text
 from matplotlib.transforms import Bbox
 import pandas as pd
+from robotdataprocess.utils.latex_utils import escape_latex
 from typeguard import typechecked
 from typing import Callable, Dict, List, Optional, Set, Tuple, Union
 
@@ -304,21 +305,11 @@ class TableData:
     # ============================ Export Methods ==============================
     # =========================================================================
     @staticmethod
-    def _escape_latex(text: str) -> str:
-        """Escape characters with special meaning in LaTeX (e.g. ``&``, which would otherwise be read as a column separator)."""
-        replacements = {
-            '\\': r'\textbackslash{}', '&': r'\&', '%': r'\%', '$': r'\$',
-            '#': r'\#', '_': r'\_', '{': r'\{', '}': r'\}',
-            '~': r'\textasciitilde{}', '^': r'\textasciicircum{}',
-        }
-        return ''.join(replacements.get(ch, ch) for ch in text)
-
-    @staticmethod
     def _segments_to_latex(segments: List[TableData.FormattedTextSegment]) -> str:
         """Render one cell's TextSegments as LaTeX, applying bold/underline/color in that order."""
         parts: List[str] = []
         for seg in segments:
-            text = TableData._escape_latex(seg.text)
+            text = escape_latex(seg.text)
             if TableData.TextStyle.UNDERLINE in seg.styles:
                 text = f"\\underline{{{text}}}"
             if TableData.TextStyle.BOLD in seg.styles:
@@ -384,15 +375,15 @@ class TableData:
 
         # Header row: the table's title labels the row-index column, plain column names follow
         header_cells: List[str] = [str(self.df.attrs.get("title", ""))] + [str(c) for c in self.df.columns]
-        lines.append("    " + " & ".join(f"\\textbf{{{TableData._escape_latex(h)}}}" for h in header_cells) + r" \\")
+        lines.append("    " + " & ".join(f"\\textbf{{{escape_latex(h)}}}" for h in header_cells) + r" \\")
         if subheader is not None:
             lines.append(f"    \\cline{{2-{len(header_cells)}}}")
-            lines.append("    " + " & ".join([""] + [f"\\textit{{{TableData._escape_latex(s)}}}" for s in subheader]) + r" \\")
+            lines.append("    " + " & ".join([""] + [f"\\textit{{{escape_latex(s)}}}" for s in subheader]) + r" \\")
         lines.append("    \\hline")
 
         # Data rows: row_name is plain text (escape only), cells hold FormattedTextSegments (escape + style)
         for row_name, row in self.df.iterrows():
-            row_cells: List[str] = [TableData._escape_latex(str(row_name))]
+            row_cells: List[str] = [escape_latex(str(row_name))]
             row_cells.extend(TableData._segments_to_latex(segments) for segments in row)
             lines.append("    " + " & ".join(row_cells) + r" \\")
         lines.append("    \\hline")

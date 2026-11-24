@@ -366,18 +366,94 @@ class TestSaveAllMethodsTrajFigure(unittest.TestCase):
         for text in legend.get_texts():
             rows.setdefault(round(text.get_window_extent().y0), []).append(
                 (round(text.get_window_extent().x0), text.get_text()))
+        # Clean style typesets labels with LaTeX, so the fallback run name's underscore is escaped
         self.assertEqual([[label for _, label in sorted(rows[y])] for y in sorted(rows, reverse=True)],
-                         [["Run A Display", "RUN_B"], ["GT"]])
+                         [["Run A Display", r"RUN\_B"], ["GT"]])
         self.assertGreater(legend.get_window_extent().y0, ax.get_window_extent().y1 - 1)
 
         # Method entries are exact-color patches; GT is the dotted line
         handles = dict(zip([t.get_text() for t in legend.get_texts()], legend.legend_handles))
         self.assertIsInstance(handles["Run A Display"], Patch)
         np.testing.assert_allclose(handles["Run A Display"].get_facecolor(), RED + (1.0,), atol=1e-9)
-        self.assertIsInstance(handles["RUN_B"], Patch)
-        np.testing.assert_allclose(handles["RUN_B"].get_facecolor(), BLUE + (1.0,), atol=1e-9)
+        self.assertIsInstance(handles[r"RUN\_B"], Patch)
+        np.testing.assert_allclose(handles[r"RUN\_B"].get_facecolor(), BLUE + (1.0,), atol=1e-9)
         self.assertNotIsInstance(handles["GT"], Patch)
         self.assertEqual(handles["GT"]._unscaled_dash_pattern, dotted)
+
+    @staticmethod
+    def _pdf_font_types(pdf_path: Path) -> List[str]:
+        """Font type (e.g. ``Type1``, ``Type3``, ``TrueType``) of every font embedded in a PDF's first page."""
+        import fitz  # Imported here: as the module's first import it loads an old libstdc++ that breaks later imports
+        with fitz.open(str(pdf_path)) as doc:
+            return [font[2] for font in doc[0].get_fonts(full=True)]
+
+    def _save_one_run(self, save_dir: Path, clean_style: bool, run_names: Optional[List[str]] = None,
+                      run_display_names: Optional[dict] = None):
+        """Save a figure of one or more runs (one robot each) and return its axes."""
+        run_names = run_names or ['RUN_A']
+        results_by_run = {run: self._make_result([float(i)]) for i, run in enumerate(run_names)}
+        return self._save_and_get_figure(run_names, results_by_run, [self._make_path(-1.0, 3)],
+                                         {run: '#FF0000' for run in run_names},
+                                         {'RUN_A': 'Run A Display'} if run_display_names is None else run_display_names,
+                                         save_dir, clean_style=clean_style)
+
+    def test_clean_style_embeds_only_type1_fonts(self):
+        # Papers (e.g. RSS) accept only Type 1 fonts; matplotlib's default embeds Type 3
+        self._save_one_run(self.tmp_dir, clean_style=True)
+        font_types = self._pdf_font_types(self.tmp_dir / "traj_G_RA-RB.pdf")
+        self.assertGreater(len(font_types), 0, "Expected the legend and scale bar text to embed fonts")
+        self.assertTrue(all(t == "Type1" for t in font_types), f"Non-Type-1 fonts embedded: {font_types}")
+
+    def test_default_style_does_not_embed_type1_fonts(self):
+        # Type 1 fonts are only enabled for clean style; the default figure keeps matplotlib's fonts
+        self._save_one_run(self.tmp_dir, clean_style=False)
+        font_types = self._pdf_font_types(self.tmp_dir / "traj_G_RA-RB.pdf")
+        self.assertGreater(len(font_types), 0, "Expected the legend and tick labels to embed fonts")
+        self.assertFalse(any(t == "Type1" for t in font_types), f"Type 1 fonts embedded in default style: {font_types}")
+
+    def test_clean_style_text_uses_tex(self):
+        ax = self._save_one_run(self.tmp_dir, clean_style=True)
+        self.assertTrue(all(t.get_usetex() for t in ax.get_legend().get_texts()))
+        self.assertTrue(all(t.get_usetex() for t in ax.texts))  # scale bar labels
+
+    def test_default_style_does_not_use_tex(self):
+        ax = self._save_one_run(self.tmp_dir, clean_style=False)
+        self.assertFalse(any(t.get_usetex() for t in ax.get_legend().get_texts()))
+        self.assertEqual([t.get_text() for t in ax.get_legend().get_texts()], ["Run A Display", "GT"])
+
+    def test_clean_style_does_not_leak_rc(self):
+        # Both prior values must be restored, so a later default figure is unaffected
+        for prior in (False, True):
+            with self.subTest(prior=prior), matplotlib.rc_context({"text.usetex": prior}):
+                self._save_one_run(self.tmp_dir / str(prior), clean_style=True)
+                self.assertEqual(plt.rcParams["text.usetex"], prior)
+        ax = self._save_one_run(self.tmp_dir / 'after', clean_style=False)
+        self.assertFalse(any(t.get_usetex() for t in ax.get_legend().get_texts()))
+
+    def test_clean_style_escapes_latex_special_characters(self):
+        # A run-name fallback with an underscore and a display name with other TeX specials must still save
+        ax = self._save_one_run(self.tmp_dir, clean_style=True, run_names=['RUN_A', 'RUN_B'],
+                                run_display_names={'RUN_A': '50% A&B #1 $2'})
+        self.assertTrue((self.tmp_dir / "traj_G_RA-RB.pdf").is_file())
+        # Clean style reorders entries so they fill its two rows: [run A, GT] over [run B]
+        self.assertEqual([t.get_text() for t in ax.get_legend().get_texts()],
+                         [r"50\% A\&B \#1 \$2", "GT", r"RUN\_B"])
+
+    def test_default_style_does_not_escape_labels(self):
+        ax = self._save_one_run(self.tmp_dir, clean_style=False, run_names=['RUN_A', 'RUN_B'],
+                                run_display_names={'RUN_A': '50% A&B #1 $2'})
+        self.assertEqual([t.get_text() for t in ax.get_legend().get_texts()], ["50% A&B #1 $2", "RUN_B", "GT"])
+
+    def test_clean_style_raises_without_latex(self):
+        # Without LaTeX, clean style must fail loudly instead of silently embedding non-Type-1 fonts
+        with unittest.mock.patch('robotdataprocess.eval.SLAMEvaluator.shutil.which', return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "LaTeX"):
+                self._save_one_run(self.tmp_dir / 'clean', clean_style=True)
+            self.assertFalse((self.tmp_dir / 'clean' / "traj_G_RA-RB.pdf").exists())
+
+            # The default style does not need LaTeX
+            self._save_one_run(self.tmp_dir / 'default', clean_style=False)
+            self.assertTrue((self.tmp_dir / 'default' / "traj_G_RA-RB.pdf").is_file())
 
 
 @unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
