@@ -25,6 +25,12 @@ dependencies = ["coverage",
                 "opencv-python",
                 "open3d",
                 "pymupdf",
+
+                # pyproj pins: newest release supporting each Python version
+                "pyproj==3.5.0; python_version <= '3.9'",
+                "pyproj==3.7.1; python_version >= '3.10' and python_version < '3.11'",
+                "pyproj; python_version >= '3.11'",
+
                 "rosbags",
                 "scipy",
                 "seaborn",

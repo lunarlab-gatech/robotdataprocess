@@ -1,5 +1,6 @@
 import decimal
 from decimal import Decimal
+import multiprocessing
 import numpy as np
 import os
 from pathlib import Path
@@ -7,12 +8,48 @@ from robotdataprocess.data_types.CameraData import CameraData
 from robotdataprocess.data_types.ImageData.ImageData import ImageData
 from robotdataprocess.data_types.ImageData.ImageDataInMemory import ImageDataInMemory
 from robotdataprocess.data_types.ImageData.ImageDataOnDisk import BagLazyImageArray, ImageDataOnDisk, LazyImageArray
+from robotdataprocess.ros.Ros2BagWrapper import Ros2BagWrapper
 from rosbags.rosbag1 import Writer as Writer1
 from rosbags.typesys import Stores, get_typestore
 import tempfile
+from typing import Callable, Optional
 import unittest
 import cv2
 from PIL import Image
+
+
+def _bag_multiprocess_worker(data: ImageDataOnDisk, worker_id: int, num_workers: int,
+                              result_queue: multiprocessing.Queue, barrier: multiprocessing.Barrier) -> None:
+    """
+    Module-level worker for test_from_ros1_bag_multiprocess_worker_access. Replicates
+    RosPublisher's _message_worker access pattern: this process is one of several
+    forked siblings that all inherited the same (already-constructed, possibly
+    already-opened) ImageDataOnDisk from their common parent, and each round-robins
+    over a disjoint slice of indices, reading every image assigned to it.
+    """
+    try:
+        barrier.wait(timeout=30)
+    except Exception:
+        return
+
+    for idx in range(worker_id, data.len(), num_workers):
+        try:
+            image = np.array(data.images[idx])
+            result_queue.put((idx, image))
+        except Exception as e:
+            result_queue.put((idx, e))
+
+
+def _bag_reader_pid_worker(data: ImageDataOnDisk, result_queue: multiprocessing.Queue) -> None:
+    """
+    Module-level worker for test_from_ros2_bag_forked_child_opens_own_reader. Reports
+    which pid the lazy array's reader belongs to before and after this forked child
+    reads an image, along with the image itself.
+    """
+    pid_before = data.images._reader_pid
+    image = np.array(data.images[1])
+    result_queue.put((os.getpid(), pid_before, data.images._reader_pid, image))
+
 
 @unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestImageDataOnDisk(unittest.TestCase):
@@ -388,6 +425,38 @@ class TestImageDataOnDisk(unittest.TestCase):
             img_data.resize(img_data.height, 0)
         with self.assertRaises(ValueError):
             img_data.resize(-1, -1)
+
+    # =========================================================================
+    # ===================== set_above_threshold_to_zero =======================
+    # =========================================================================
+
+    def _write_invalid_depth_npy(self, folder: Path) -> None:
+        """ Writes a depth frame carrying the invalid values learned stereo produces. """
+        depth = np.array([[1.5, 40.0], [np.inf, 4.5e8]], dtype=np.float32)
+        np.save(folder / "1.000000000.npy", depth)
+
+    def test_set_above_threshold_to_zero(self):
+        """ Test values above the threshold, including +inf, are zeroed and the rest kept. """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self._write_invalid_depth_npy(Path(tmpdir))
+            data = ImageDataOnDisk.from_npy_files(Path(tmpdir), 'depth_cam')
+
+            data.set_above_threshold_to_zero(50.0)
+
+            expected = np.array([[1.5, 40.0], [0.0, 0.0]], dtype=np.float32)
+            np.testing.assert_array_equal(data.images[0], expected)
+            self.assertEqual(data.images[0].dtype, np.float32)
+
+    def test_set_above_threshold_to_zero_non_finite_threshold_raises(self):
+        """ Test a non-finite threshold raises rather than silently zeroing nothing. """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self._write_invalid_depth_npy(Path(tmpdir))
+            data = ImageDataOnDisk.from_npy_files(Path(tmpdir), 'depth_cam')
+
+            with self.assertRaises(ValueError):
+                data.set_above_threshold_to_zero(np.inf)
+            with self.assertRaises(ValueError):
+                data.set_above_threshold_to_zero(np.nan)
 
     # =========================================================================
     # ====================== crop_images_to_LiDAR_FOV ========================
@@ -819,6 +888,366 @@ class TestImageDataOnDisk(unittest.TestCase):
             np.testing.assert_array_equal(data.images[0], images_written[1])  # green (header 1.0s)
             np.testing.assert_array_equal(data.images[1], images_written[2])  # blue  (header 2.0s)
             np.testing.assert_array_equal(data.images[2], images_written[0])  # red   (header 3.0s)
+
+    def test_from_ros1_bag_multiprocess_worker_access(self):
+        """
+        Regression test for a shared-file-descriptor race in BagLazyImageArray.
+
+        Replicates publish_data_ROS_multiprocess's fork-per-topic-worker pattern
+        (RosPublisher._SingleDataPublisher spawns several sibling Process workers
+        per image topic that round-robin over disjoint index slices): a single
+        ImageDataOnDisk is loaded once in this (parent) process, then several
+        Process workers are forked from it and each reads its assigned indices
+        concurrently. A multiprocessing.Barrier holds all workers at the starting
+        line so their reads overlap as much as possible.
+
+        Before the fix, all forked siblings inherited the *same* already-open
+        Reader1/file descriptor from the parent (a single shared kernel-level file
+        offset), so one worker's seek could land between another's seek and read,
+        corrupting reads and raising rosbags ReaderErrors. This test doesn't just
+        check that no worker raises: it verifies every single image recovered by
+        every worker exactly matches the known pixel content written for its
+        index, since a caught-but-wrong read (mis-seeked to a neighboring frame)
+        would otherwise pass silently.
+
+        Images are made a realistic camera resolution (not just tiny placeholder
+        pixels) so that, as in the real bag that exposed this bug, individual
+        messages are large enough to land in separate bag chunks -- with all
+        messages packed into a single chunk there's nothing to actually race
+        over, since every worker would seek to the same chunk offset regardless
+        of which message it wants.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self._check_bag_multiprocess_worker_access(
+                Path(tmpdir) / 'test_multiprocess.bag', self._write_ros1_image_bag, ImageDataOnDisk.from_ros1_bag)
+
+    def _check_bag_multiprocess_worker_access(self, bag_path: Path, write_bag: Callable,
+                                              load_bag: Callable) -> None:
+        """
+        Writes a bag with ``write_bag``, loads it with ``load_bag``, reads one image in this (parent) process so
+        a reader is already open at fork time, then checks that forked sibling workers each read their assigned
+        images correctly and that the parent can still read afterwards.
+        """
+        ctx = multiprocessing.get_context('fork')
+
+        H, W = 480, 640
+        N = 40
+        num_workers = 4
+        frame_id = 'test_cam'
+        topic = '/cam0'
+        timestamps_sec = [1.0 + i * 0.01 for i in range(N)]
+
+        # Every frame gets a distinct, independently-verifiable solid colour.
+        images = np.zeros((N, H, W, 3), dtype=np.uint8)
+        for i in range(N):
+            images[i, :, :] = [i % 256, (i * 7) % 256, (i * 13) % 256]
+
+        write_bag(bag_path, topic, frame_id, images, timestamps_sec)
+
+        # Load once in the parent process and read an image, so a reader is
+        # already open on this object at fork time (as it always was before the
+        # fix) and every child below inherits that same open file description.
+        data = load_bag(bag_path, topic)
+        np.testing.assert_array_equal(data.images[0], images[0])
+
+        result_queue = ctx.Queue()
+        barrier = ctx.Barrier(num_workers)
+        procs = [
+            ctx.Process(target=_bag_multiprocess_worker,
+                        args=(data, worker_id, num_workers, result_queue, barrier))
+            for worker_id in range(num_workers)
+        ]
+        for p in procs:
+            p.start()
+
+        try:
+            results = {}
+            for _ in range(N):
+                idx, payload = result_queue.get(timeout=60)
+                self.assertNotIn(idx, results, f"Index {idx} was returned more than once.")
+                if isinstance(payload, Exception):
+                    self.fail(f"Worker raised while reading index {idx}: {payload!r}")
+                results[idx] = payload
+        finally:
+            for p in procs:
+                p.join(timeout=10)
+                if p.is_alive():
+                    p.terminate()
+                    p.join(timeout=5)
+
+        self.assertEqual(len(results), N)
+        for i in range(N):
+            np.testing.assert_array_equal(
+                results[i], images[i],
+                err_msg=f"Image at index {i} does not match what was written to the bag.")
+
+        # The parent's own reader must still work after its children have exited
+        np.testing.assert_array_equal(data.images[N - 1], images[N - 1])
+
+    def _write_ros2_image_bag(self, bag_path: Path, topic: str, frame_id: str, images: np.ndarray,
+                              timestamps_sec: list, recording_timestamps_sec: Optional[list] = None,
+                              little_endian: bool = True) -> None:
+        """
+        Write a ROS2 bag containing sensor_msgs/msg/Image messages, with the encoding inferred from the images
+        (uint16 -> 16UC1, 3 channels -> rgb8, otherwise mono8). Recording times default to the header stamps.
+        """
+        typestore = get_typestore(Stores.ROS2_HUMBLE)
+        ImageMsg = typestore.types['sensor_msgs/msg/Image']
+        Header   = typestore.types['std_msgs/msg/Header']
+        Time     = typestore.types['builtin_interfaces/msg/Time']
+
+        n, H, W = images.shape[:3]
+        channels = 1 if images.ndim == 3 else images.shape[3]
+        if images.dtype == np.uint16:
+            encoding = '16UC1'
+        else:
+            encoding = 'rgb8' if channels == 3 else 'mono8'
+        step = W * channels * images.dtype.itemsize
+        if recording_timestamps_sec is None:
+            recording_timestamps_sec = timestamps_sec
+
+        with Ros2BagWrapper._create_writer2(bag_path) as writer:
+            conn = writer.add_connection(topic, ImageMsg.__msgtype__, typestore=typestore)
+            for i, (h_ts, r_ts) in enumerate(zip(timestamps_sec, recording_timestamps_sec)):
+                h_dec = Decimal(str(h_ts))
+                h_sec  = int(h_dec)
+                h_nsec = int((h_dec - Decimal(h_sec)) * Decimal('1e9'))
+                rec_ns = int(Decimal(str(r_ts)) * Decimal('1e9'))
+                msg = ImageMsg(
+                    header=Header(stamp=Time(sec=h_sec, nanosec=h_nsec), frame_id=frame_id),
+                    height=H, width=W, encoding=encoding,
+                    is_bigendian=0, step=step,
+                    data=np.ascontiguousarray(images[i]).view(np.uint8).flatten(),
+                )
+                writer.write(conn, rec_ns, typestore.serialize_cdr(msg, ImageMsg.__msgtype__,
+                                                                   little_endian=little_endian))
+
+    def _write_ros2_compressed_image_bag(self, bag_path: Path, topic: str, frame_id: str,
+                                         images: np.ndarray, timestamps_sec: list,
+                                         format_str: str = 'bgr8; png compressed bgr8') -> None:
+        """Write a ROS2 bag containing sensor_msgs/msg/CompressedImage messages (PNG)."""
+        typestore = get_typestore(Stores.ROS2_HUMBLE)
+        CompressedImageMsg = typestore.types['sensor_msgs/msg/CompressedImage']
+        Header = typestore.types['std_msgs/msg/Header']
+        Time   = typestore.types['builtin_interfaces/msg/Time']
+
+        with Ros2BagWrapper._create_writer2(bag_path) as writer:
+            conn = writer.add_connection(topic, CompressedImageMsg.__msgtype__, typestore=typestore)
+            for i, ts in enumerate(timestamps_sec):
+                ts_dec = Decimal(str(ts))
+                sec  = int(ts_dec)
+                nsec = int((ts_dec - Decimal(sec)) * Decimal('1e9'))
+                ok, buf = cv2.imencode('.png', images[i])
+                assert ok, "cv2.imencode failed"
+                msg = CompressedImageMsg(
+                    header=Header(stamp=Time(sec=sec, nanosec=nsec), frame_id=frame_id),
+                    format=format_str,
+                    data=buf.flatten(),
+                )
+                writer.write(conn, sec * 10**9 + nsec,
+                             typestore.serialize_cdr(msg, CompressedImageMsg.__msgtype__))
+
+    def test_from_ros2_bag(self):
+        """Write a ROS2 bag with known rgb8 images and verify from_ros2_bag round-trips, including crops and transforms."""
+        H, W = 4, 6
+        frame_id = 'test_cam'
+        topic = '/cam0'
+        timestamps_sec = ['1.000000123', '2.000000456', '3.000000789']
+
+        images = np.zeros((3, H, W, 3), dtype=np.uint8)
+        images[0, :, :] = [255,   0,   0]  # red
+        images[1, :, :] = [  0, 255,   0]  # green
+        images[2, :, :] = [  0,   0, 255]  # blue
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bag_path = Path(tmpdir) / 'test_ros2'
+            self._write_ros2_image_bag(bag_path, topic, frame_id, images, timestamps_sec)
+
+            data = ImageDataOnDisk.from_ros2_bag(bag_path, topic)
+
+            # --- metadata ---
+            self.assertEqual(data.frame_id, frame_id)
+            self.assertEqual(data.height, H)
+            self.assertEqual(data.width, W)
+            self.assertEqual(data.encoding, ImageData.ImageEncoding.RGB8)
+            self.assertEqual(data.len(), 3)
+            self.assertIsInstance(data.images, BagLazyImageArray)
+
+            # --- timestamps are exactly the header stamps, nanoseconds included ---
+            np.testing.assert_array_equal(
+                data.timestamps, [Decimal('1.000000123'), Decimal('2.000000456'), Decimal('3.000000789')])
+
+            # --- pixel data loaded on demand ---
+            for i in range(3):
+                np.testing.assert_array_equal(data.images[i], images[i])
+
+            # --- crop_data keeps the right subset ---
+            data2 = ImageDataOnDisk.from_ros2_bag(bag_path, topic)
+            data2.crop_data(Decimal('1.5'), Decimal('3.5'))
+            self.assertEqual(data2.len(), 2)
+            np.testing.assert_array_equal(data2.images[0], images[1])  # green
+            np.testing.assert_array_equal(data2.images[1], images[2])  # blue
+
+            # --- to_encoding RGB -> BGR ---
+            data3 = ImageDataOnDisk.from_ros2_bag(bag_path, topic)
+            data3.to_encoding(ImageData.ImageEncoding.BGR8)
+            self.assertEqual(data3.encoding, ImageData.ImageEncoding.BGR8)
+            expected_bgr_red = np.zeros((H, W, 3), dtype=np.uint8)
+            expected_bgr_red[:, :] = [0, 0, 255]  # red in BGR
+            np.testing.assert_array_equal(data3.images[0], expected_bgr_red)
+
+            # --- crop_images_to_LiDAR_FOV ---
+            # With H=4, cy=2.0, fy=10.0, FOV=(-5°,5°): rows 1 (inclusive) to 3 (exclusive) are kept
+            data4 = ImageDataOnDisk.from_ros2_bag(bag_path, topic)
+            cam = CameraData.from_user_mono('test_cam', W, H, fx=10.0, fy=10.0, cx=3.0, cy=2.0)
+            data4.crop_images_to_LiDAR_FOV((-5.0, 5.0), cam)
+            self.assertEqual(data4.height, 2)
+            for i in range(3):
+                np.testing.assert_array_equal(data4.images[i], images[i][1:3, :])
+
+    def test_from_ros2_bag_16UC1(self):
+        """Write a ROS2 bag with 16UC1 depth images and verify they decode exactly and threshold lazily."""
+        frame_id = 'test_depth'
+        topic = '/depth'
+        timestamps_sec = ['10.0', '11.5']
+
+        # Values with distinct high and low bytes, so a byte-order or dtype mistake changes them
+        images = np.array([[[0, 999, 1000], [1001, 40000, 65535]],
+                           [[258, 513, 1027], [2, 4096, 30000]]], dtype=np.uint16)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bag_path = Path(tmpdir) / 'test_ros2_depth'
+            self._write_ros2_image_bag(bag_path, topic, frame_id, images, timestamps_sec)
+
+            data = ImageDataOnDisk.from_ros2_bag(bag_path, topic)
+            self.assertEqual(data.encoding, ImageData.ImageEncoding._16UC1)
+            self.assertEqual((data.height, data.width), (2, 3))
+            np.testing.assert_array_equal(data.timestamps, [Decimal('10.0'), Decimal('11.5')])
+            for i in range(2):
+                self.assertEqual(data.images[i].dtype, np.uint16)
+                np.testing.assert_array_equal(data.images[i], images[i])
+
+            data.set_above_threshold_to_zero(1000.0)
+            np.testing.assert_array_equal(data.images[0], [[0, 999, 1000], [0, 0, 0]])
+            np.testing.assert_array_equal(data.images[1], [[258, 513, 0], [2, 0, 0]])
+
+    def test_from_ros2_bag_compressed(self):
+        """Write a ROS2 bag with compressed images and verify from_ros2_bag round-trips correctly."""
+        H, W = 4, 6
+        frame_id = 'test_cam'
+        topic = '/cam0/compressed'
+        timestamps_sec = ['1.0', '2.0', '3.0']
+
+        # Three small BGR8 images with distinct solid colours (cv2 convention)
+        images = np.zeros((3, H, W, 3), dtype=np.uint8)
+        images[0, :, :] = [255,   0,   0]
+        images[1, :, :] = [  0, 255,   0]
+        images[2, :, :] = [  0,   0, 255]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bag_path = Path(tmpdir) / 'test_ros2_compressed'
+            self._write_ros2_compressed_image_bag(bag_path, topic, frame_id, images, timestamps_sec)
+
+            data = ImageDataOnDisk.from_ros2_bag(bag_path, topic)
+            self.assertEqual(data.frame_id, frame_id)
+            self.assertEqual((data.height, data.width), (H, W))
+            self.assertEqual(data.encoding, ImageData.ImageEncoding.BGR8)
+            np.testing.assert_array_equal(data.timestamps, [Decimal('1'), Decimal('2'), Decimal('3')])
+            for i in range(3):
+                np.testing.assert_array_equal(data.images[i], images[i])
+
+            data.crop_data(Decimal('1.5'), Decimal('3.0'))
+            self.assertEqual(data.len(), 2)
+            np.testing.assert_array_equal(data.images[0], images[1])
+            np.testing.assert_array_equal(data.images[1], images[2])
+
+    def test_from_ros2_bag_header_recording_order_mismatch(self):
+        """
+        from_ros2_bag must use header stamps (not recording times) as timestamps, sort by them, and still seek
+        each image by its recording time when the two orderings differ (see the ROS1 version of this test).
+        """
+        H, W = 4, 6
+        images_written = np.zeros((3, H, W, 3), dtype=np.uint8)
+        images_written[0, :, :] = [255,   0,   0]  # red   → header 3.0s
+        images_written[1, :, :] = [  0, 255,   0]  # green → header 1.0s
+        images_written[2, :, :] = [  0,   0, 255]  # blue  → header 2.0s
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bag_path = Path(tmpdir) / 'test_ros2_order_mismatch'
+            self._write_ros2_image_bag(bag_path, '/cam0', 'test_cam', images_written,
+                                       ['3.0', '1.0', '2.0'], recording_timestamps_sec=['1001.0', '1002.0', '1003.0'])
+
+            data = ImageDataOnDisk.from_ros2_bag(bag_path, '/cam0')
+            np.testing.assert_array_equal(data.timestamps, [Decimal('1'), Decimal('2'), Decimal('3')])
+            np.testing.assert_array_equal(data.images[0], images_written[1])  # green (header 1.0s)
+            np.testing.assert_array_equal(data.images[1], images_written[2])  # blue  (header 2.0s)
+            np.testing.assert_array_equal(data.images[2], images_written[0])  # red   (header 3.0s)
+
+    def test_from_ros2_bag_big_endian_cdr_raises(self):
+        """
+        Header stamps are read from fixed little-endian CDR offsets, so a big-endian bag must raise, not mis-index,
+        including when the first stamp is 0.0, which reads the same in either byte order.
+        """
+        images = np.zeros((2, 4, 6, 3), dtype=np.uint8)
+        for timestamps_sec in [['1.0', '2.0'], ['0.0', '1.0']]:
+            with self.subTest(timestamps_sec=timestamps_sec), tempfile.TemporaryDirectory() as tmpdir:
+                bag_path = Path(tmpdir) / 'test_ros2_big_endian'
+                self._write_ros2_image_bag(bag_path, '/cam0', 'test_cam', images, timestamps_sec, little_endian=False)
+                with self.assertRaises(ValueError):
+                    ImageDataOnDisk.from_ros2_bag(bag_path, '/cam0')
+
+    def test_from_ros2_bag_missing_topic_raises(self):
+        """ A topic that isn't in the bag raises ValueError. """
+        images = np.zeros((2, 4, 6, 3), dtype=np.uint8)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bag_path = Path(tmpdir) / 'test_ros2_missing_topic'
+            self._write_ros2_image_bag(bag_path, '/cam0', 'test_cam', images, ['1.0', '2.0'])
+            with self.assertRaises(ValueError):
+                ImageDataOnDisk.from_ros2_bag(bag_path, '/nonexistent_topic')
+
+    def test_from_ros2_bag_multiprocess_worker_access(self):
+        """ The ROS2 version of test_from_ros1_bag_multiprocess_worker_access, with forked sibling workers. """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self._check_bag_multiprocess_worker_access(
+                Path(tmpdir) / 'test_ros2_multiprocess', self._write_ros2_image_bag, ImageDataOnDisk.from_ros2_bag)
+
+    def test_from_ros2_bag_forked_child_opens_own_reader(self):
+        """
+        A forked child that inherits a parent's open reader must open its own on first access rather than reuse
+        the parent's, and must not close the parent's when doing so.
+        """
+        ctx = multiprocessing.get_context('fork')
+        images = np.zeros((3, 4, 6, 3), dtype=np.uint8)
+        images[0, :, :] = [255,   0,   0]
+        images[1, :, :] = [  0, 255,   0]
+        images[2, :, :] = [  0,   0, 255]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bag_path = Path(tmpdir) / 'test_ros2_fork'
+            self._write_ros2_image_bag(bag_path, '/cam0', 'test_cam', images, ['1.0', '2.0', '3.0'])
+            data = ImageDataOnDisk.from_ros2_bag(bag_path, '/cam0')
+            np.testing.assert_array_equal(data.images[0], images[0])
+            parent_pid = os.getpid()
+            self.assertEqual(data.images._reader_pid, parent_pid)
+
+            result_queue = ctx.Queue()
+            proc = ctx.Process(target=_bag_reader_pid_worker, args=(data, result_queue))
+            proc.start()
+            try:
+                child_pid, pid_before, pid_after, child_image = result_queue.get(timeout=60)
+            finally:
+                proc.join(timeout=10)
+                if proc.is_alive():
+                    proc.terminate()
+                    proc.join(timeout=5)
+
+            self.assertNotEqual(child_pid, parent_pid)
+            self.assertEqual(pid_before, parent_pid)  # inherited the parent's reader...
+            self.assertEqual(pid_after, child_pid)    # ...but replaced it with its own on first access
+            np.testing.assert_array_equal(child_image, images[1])
+
+            self.assertEqual(data.images._reader_pid, parent_pid)
+            np.testing.assert_array_equal(data.images[2], images[2])
 
     def test_eq(self):
         """ Test __eq__ works on lazily loaded imagery, comparing frame-by-frame via LazyImageArray indexing. """

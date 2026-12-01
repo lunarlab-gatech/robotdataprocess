@@ -11,6 +11,7 @@ from robotdataprocess.data_types.CameraData import CameraData
 from robotdataprocess.data_types.Data import ROSMsgLibType
 from robotdataprocess.data_types.ImageData.ImageDataInMemory import ImageDataInMemory
 from robotdataprocess.data_types.ImageData.ImageData import ImageData
+from robotdataprocess.ros.Ros2BagWrapper import Ros2BagWrapper
 from rosbags.rosbag1 import Writer as Writer1
 from rosbags.typesys import Stores, get_typestore
 
@@ -123,6 +124,37 @@ class TestCameraData(unittest.TestCase):
         """ Custom timeshift_cam_imu is stored correctly. """
         cam = self._make_camera(timeshift_cam_imu=0.0456)
         self.assertEqual(cam.timeshift_cam_imu, 0.0456)
+
+    # =========================================================================
+    # ==================== from_Unreal_Engine_CameraActor =====================
+    # =========================================================================
+
+    def test_from_Unreal_Engine_CameraActor_full_width(self):
+        """ 90 deg across the full 2210 px width gives f = 1105 (a 16:9 aspect applied to the height would give ~1112). """
+        cam = CameraData.from_Unreal_Engine_CameraActor(self.FRAME_ID, 2210, 1251, 90.0)
+        np.testing.assert_array_almost_equal(cam.K, [[1105.0, 0.0, 1105.0],
+                                                     [0.0, 1105.0, 625.5],
+                                                     [0.0, 0.0, 1.0]])
+        self.assertEqual((cam.width, cam.height), (2210, 1251))
+        self.assertEqual(cam.frame_id, self.FRAME_ID)
+        np.testing.assert_array_equal(cam.D, np.zeros(5))
+        np.testing.assert_array_equal(cam.R, np.eye(3))
+        self.assertEqual(cam.distortion_model, CameraData.DistortionModel.RADIAL_TANGENTIAL)
+        self.assertEqual(cam.camera_model, CameraData.CameraModel.PINHOLE)
+
+    def test_from_Unreal_Engine_CameraActor_other_fov_and_size(self):
+        """ A second FOV catches a hard-coded tan(45 deg); a non-square size catches swapped width/height. """
+        cam = CameraData.from_Unreal_Engine_CameraActor(self.FRAME_ID, 1000, 500, 60.0)
+        f = 500.0 / np.tan(np.deg2rad(30.0))
+        np.testing.assert_array_almost_equal(cam.K, [[f, 0.0, 500.0], [0.0, f, 250.0], [0.0, 0.0, 1.0]])
+        self.assertEqual((cam.width, cam.height), (1000, 500))
+
+    def test_from_Unreal_Engine_CameraActor_out_of_range_raises(self):
+        """ A pinhole's horizontal FOV is strictly between 0 and 180 deg. """
+        for fov in [0.0, -10.0, 180.0, 200.0]:
+            with self.subTest(fov=fov):
+                with self.assertRaises(ValueError):
+                    CameraData.from_Unreal_Engine_CameraActor(self.FRAME_ID, 1000, 500, fov)
 
     # =========================================================================
     # ========================= __init__ validation ===========================
@@ -322,8 +354,12 @@ class TestCameraData(unittest.TestCase):
     def _write_ros1_camera_info_bag(self, bag_path: Path, topic: str, frame_id: str,
                                     width: int, height: int, distortion_model: str,
                                     K: np.ndarray, D: np.ndarray,
-                                    R: np.ndarray, P: np.ndarray) -> None:
-        """Write a ROS1 bag containing a single sensor_msgs/CameraInfo message."""
+                                    R: np.ndarray, P: np.ndarray,
+                                    write_message: bool = True) -> None:
+        """
+        Write a ROS1 bag with a sensor_msgs/CameraInfo topic holding a single message, or no messages if
+        ``write_message`` is False.
+        """
         typestore = get_typestore(Stores.ROS1_NOETIC)
         CameraInfoMsg = typestore.types['sensor_msgs/msg/CameraInfo']
         Header = typestore.types['std_msgs/msg/Header']
@@ -346,7 +382,8 @@ class TestCameraData(unittest.TestCase):
 
         with Writer1(bag_path) as writer:
             conn = writer.add_connection(topic, CameraInfoMsg.__msgtype__, typestore=typestore)
-            writer.write(conn, 1_000_000_000, typestore.serialize_ros1(msg, CameraInfoMsg.__msgtype__))
+            if write_message:
+                writer.write(conn, 1_000_000_000, typestore.serialize_ros1(msg, CameraInfoMsg.__msgtype__))
 
     def test_from_ros1_bag(self):
         """Write a ROS1 bag with a CameraInfo message and verify from_ros1_bag round-trips."""
@@ -388,6 +425,120 @@ class TestCameraData(unittest.TestCase):
 
             with self.assertRaises(ValueError):
                 CameraData.from_ros1_bag(bag_path, '/nonexistent_topic')
+
+    def test_from_ros1_bag_no_messages_raises(self):
+        """ A CameraInfo topic with no messages raises ValueError. """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bag_path = Path(tmpdir) / 'camera_info_empty.bag'
+            self._write_ros1_camera_info_bag(bag_path, '/camera_info', 'cam', 640, 480, 'plumb_bob',
+                                             np.eye(3), np.zeros(5), np.eye(3), np.zeros((3, 4)),
+                                             write_message=False)
+            with self.assertRaises(ValueError):
+                CameraData.from_ros1_bag(bag_path, '/camera_info')
+
+    def test_from_ros1_bag_unsupported_distortion_model_raises(self):
+        """ A distortion model other than plumb_bob raises NotImplementedError. """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bag_path = Path(tmpdir) / 'camera_info_equidistant.bag'
+            self._write_ros1_camera_info_bag(bag_path, '/camera_info', 'cam', 640, 480, 'equidistant',
+                                             np.eye(3), np.zeros(4), np.eye(3), np.zeros((3, 4)))
+            with self.assertRaises(NotImplementedError):
+                CameraData.from_ros1_bag(bag_path, '/camera_info')
+
+    # =========================================================================
+    # ============================ from_ros2_bag ==============================
+    # =========================================================================
+
+    def _write_ros2_camera_info_bag(self, bag_path: Path, topic: str, frame_id: str,
+                                    width: int, height: int, distortion_model: str,
+                                    K: np.ndarray, D: np.ndarray, R: np.ndarray, P: np.ndarray,
+                                    write_message: bool = True) -> None:
+        """
+        Write a ROS2 bag with a sensor_msgs/msg/CameraInfo topic holding a single message, or no messages if
+        ``write_message`` is False.
+        """
+        typestore = get_typestore(Stores.ROS2_HUMBLE)
+        CameraInfoMsg = typestore.types['sensor_msgs/msg/CameraInfo']
+        Header = typestore.types['std_msgs/msg/Header']
+        Time = typestore.types['builtin_interfaces/msg/Time']
+        RegionOfInterest = typestore.types['sensor_msgs/msg/RegionOfInterest']
+
+        msg = CameraInfoMsg(
+            header=Header(stamp=Time(sec=1, nanosec=0), frame_id=frame_id),
+            height=height,
+            width=width,
+            distortion_model=distortion_model,
+            d=D,
+            k=K.flatten(),
+            r=R.flatten(),
+            p=P.flatten(),
+            binning_x=0,
+            binning_y=0,
+            roi=RegionOfInterest(x_offset=0, y_offset=0, height=0, width=0, do_rectify=False),
+        )
+
+        with Ros2BagWrapper._create_writer2(bag_path) as writer:
+            conn = writer.add_connection(topic, CameraInfoMsg.__msgtype__, typestore=typestore)
+            if write_message:
+                writer.write(conn, 1_000_000_000, typestore.serialize_cdr(msg, CameraInfoMsg.__msgtype__))
+
+    def test_from_ros2_bag(self):
+        """Write a ROS2 bag with a CameraInfo message and verify from_ros2_bag round-trips."""
+        topic = '/Go2/camera_info'
+        frame_id = 'go2_camera_optical'
+        width, height = 848, 480
+        D = np.array([0.012, -0.034, 0.0005, -0.0007, 0.0021])
+        K = np.array([[417.97, 0.0,    421.43],
+                      [0.0,    417.52, 241.87],
+                      [0.0,    0.0,    1.0   ]])
+        R = np.array([[ 0.99997,  0.00512, -0.00561],
+                      [-0.00511,  0.99998,  0.00230],
+                      [ 0.00562, -0.00227,  0.99998]])
+        P = np.array([[410.25,   0.0,    423.10,  -20.513],
+                      [  0.0,   410.25,  240.66,    0.0  ],
+                      [  0.0,     0.0,     1.0,     0.0  ]])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bag_path = Path(tmpdir) / 'camera_info_ros2'
+            self._write_ros2_camera_info_bag(bag_path, topic, frame_id, width, height, 'plumb_bob', K, D, R, P)
+
+            cam = CameraData.from_ros2_bag(bag_path, topic)
+
+            self.assertEqual(cam.frame_id, frame_id)
+            self.assertEqual(cam.width, width)
+            self.assertEqual(cam.height, height)
+            self.assertEqual(cam.distortion_model, CameraData.DistortionModel.RADIAL_TANGENTIAL)
+            self.assertEqual(cam.camera_model, CameraData.CameraModel.PINHOLE)
+            self.assertEqual(cam.timeshift_cam_imu, 0.0)
+            np.testing.assert_array_equal(cam.K, K)
+            np.testing.assert_array_equal(cam.D, D)
+            np.testing.assert_array_equal(cam.R, R)
+            np.testing.assert_array_equal(cam.P, P)
+
+            cam_shifted = CameraData.from_ros2_bag(bag_path, topic, timeshift_cam_imu=0.0789)
+            self.assertEqual(cam_shifted.timeshift_cam_imu, 0.0789)
+
+            with self.assertRaises(ValueError):
+                CameraData.from_ros2_bag(bag_path, '/nonexistent_topic')
+
+    def test_from_ros2_bag_no_messages_raises(self):
+        """ A CameraInfo topic with no messages raises ValueError. """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bag_path = Path(tmpdir) / 'camera_info_ros2_empty'
+            self._write_ros2_camera_info_bag(bag_path, '/camera_info', 'cam', 640, 480, 'plumb_bob',
+                                             np.eye(3), np.zeros(5), np.eye(3), np.zeros((3, 4)),
+                                             write_message=False)
+            with self.assertRaises(ValueError):
+                CameraData.from_ros2_bag(bag_path, '/camera_info')
+
+    def test_from_ros2_bag_unsupported_distortion_model_raises(self):
+        """ A distortion model other than plumb_bob raises NotImplementedError, as in from_ros1_bag. """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bag_path = Path(tmpdir) / 'camera_info_ros2_equidistant'
+            self._write_ros2_camera_info_bag(bag_path, '/camera_info', 'cam', 640, 480, 'equidistant',
+                                             np.eye(3), np.zeros(4), np.eye(3), np.zeros((3, 4)))
+            with self.assertRaises(NotImplementedError):
+                CameraData.from_ros2_bag(bag_path, '/camera_info')
 
     # =========================================================================
     # ========================= Multi Data Methods =============================

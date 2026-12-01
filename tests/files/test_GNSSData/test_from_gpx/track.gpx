@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="robotdataprocess tests" xmlns="http://www.topografix.com/GPX/1/1">
+  <metadata>
+    <time>2024-01-01T00:00:00Z</time>
+  </metadata>
+  <wpt lat="1.5" lon="2.5">
+    <ele>3.5</ele>
+    <time>2024-03-10T00:00:00.5Z</time>
+    <name>Ignored waypoint</name>
+  </wpt>
+  <rte>
+    <rtept lat="4.5" lon="5.5">
+      <ele>6.5</ele>
+      <time>2024-03-10T00:00:00.75Z</time>
+    </rtept>
+  </rte>
+  <trk>
+    <name>Test track</name>
+    <trkseg>
+      <trkpt lat="33.7760123456789012" lon="-84.398765432101">
+        <ele>287.5</ele>
+        <time>2024-03-09T23:59:58Z</time>
+        <name>First point</name>
+        <fix>3d</fix>
+        <sat>9</sat>
+        <extensions>
+          <speed>1.25</speed>
+        </extensions>
+      </trkpt>
+      <trkpt lat="33.7761" lon="-84.3988">
+        <ele>-12.25</ele>
+        <time>2024-03-09T23:59:59.25Z</time>
+        <fix>2d</fix>
+        <sat>4</sat>
+      </trkpt>
+      <trkpt lat="33.7762" lon="-84.3989">
+        <ele>0</ele>
+        <time>2024-03-10T00:00:00.123456789Z</time>
+        <fix>dgps</fix>
+        <sat>12</sat>
+      </trkpt>
+      <trkpt lat="33.7763" lon="-84.399">
+        <ele>288</ele>
+        <time>2024-03-10T00:00:01Z</time>
+        <fix>none</fix>
+        <sat>0</sat>
+      </trkpt>
+      <trkpt lat="33.7764" lon="-84.3991">
+        <ele>288.75</ele>
+        <time>2024-03-10T00:00:02.5Z</time>
+        <fix>pps</fix>
+        <sat>10</sat>
+      </trkpt>
+    </trkseg>
+  </trk>
+</gpx>

@@ -7,13 +7,17 @@ import cv2
 import copy
 from decimal import Decimal
 import numpy as np
+import os
 from pathlib import Path
 from PIL import Image
+from ...ros.Ros2BagWrapper import Ros2BagWrapper
 from rosbags.rosbag1 import Reader as Reader1
+from rosbags.rosbag2 import Reader as Reader2
 from rosbags.typesys import Stores, get_typestore
+import struct
 import tqdm
 from typeguard import typechecked
-from typing import Any, Tuple, Union, List, Callable
+from typing import Any, Tuple, Type, Union, List, Callable
 
 class LazyImageArray:
     """A read-only array-like interface that loads PNG images from disk on demand."""
@@ -73,63 +77,110 @@ class LazyImageArray:
 
 class BagLazyImageArray:
     """
-    A read-only array-like interface that loads images from a ROS1 bag on demand.
+    A read-only array-like interface that loads images from a ROS1 or ROS2 bag on demand.
 
-    Header-stamp timestamps are held in memory alongside an already-open
-    ``Reader1`` instance and a ``header_to_rec_ns`` dict that maps each
-    header-stamp (integer nanoseconds) to its bag recording time (integer
-    nanoseconds).  On access, the recording time is used with
-    ``reader.messages(start=rec_ns, stop=rec_ns+1)`` to seek directly to the
-    right position; the retrieved message's header stamp is then verified
-    against the target before returning.  The reader is shared across slices
-    and boolean-masked views and stays open for the lifetime of the object.
+    Header-stamp timestamps are held in memory alongside ``bag_path`` and a
+    ``header_to_rec_ns`` dict that maps each header-stamp (integer
+    nanoseconds) to its bag recording time (integer nanoseconds).  On access,
+    the recording time is used with ``reader.messages(start=rec_ns,
+    stop=rec_ns+1)`` to seek directly to the right position; the retrieved
+    message's header stamp is then verified against the target before
+    returning. ``reader_cls`` (``Reader1`` or ``Reader2``) and ``deserialize``
+    (the typestore's ``deserialize_ros1`` or ``deserialize_cdr``) select the
+    bag format.
+
+    A reader is opened lazily (on first access) and cached per
+    ``os.getpid()``, rather than being opened once and shared. This is
+    required for safety under ``multiprocessing.Process`` forking: sibling
+    worker processes forked from the same parent would otherwise inherit the
+    same open file description (and its shared kernel-level read offset) from
+    a reader that was already open in the parent before the fork, so an
+    unsynchronized seek+read in one process could land between another's seek
+    and read. Caching by pid means each process transparently opens (and
+    keeps) its own independent reader/file-descriptor the first time it
+    accesses this array, instead of reusing whatever reader object it
+    inherited from its parent at fork time.
     """
 
     container: 'ImageDataOnDisk'
-    reader: Reader1
+    bag_path: Path
     conn_id: int
     timestamps: List[Decimal]
     _header_to_rec_ns: dict  # {header_stamp_ns (int): recording_time_ns (int)}
     msgtype: str
-    typestore: Any  # rosbags Typestore
+    reader_cls: Union[Type[Reader1], Type[Reader2]]
+    deserialize: Callable  # rosbags Typestore.deserialize_ros1 or Typestore.deserialize_cdr
     transformations: List[Callable]
+    _reader: Union[Reader1, Reader2, None]
+    _reader_pid: Union[int, None]
 
-    def __init__(self, container: 'ImageDataOnDisk', reader: Reader1, conn_id: int,
-                 timestamps: List[Decimal], header_to_rec_ns: dict, msgtype: str, typestore: Any,
+    def __init__(self, container: 'ImageDataOnDisk', bag_path: Union[Path, str], conn_id: int,
+                 timestamps: List[Decimal], header_to_rec_ns: dict, msgtype: str,
+                 reader_cls: Union[Type[Reader1], Type[Reader2]], deserialize: Callable,
                  transformations: Union[List[Callable], None] = None) -> None:
         self.container = container
-        self.reader = reader
+        self.bag_path = Path(bag_path)
         self.conn_id = conn_id
         self.timestamps = timestamps
         self._header_to_rec_ns = header_to_rec_ns
         self.msgtype = msgtype
-        self.typestore = typestore
+        self.reader_cls = reader_cls
+        self.deserialize = deserialize
         self.transformations = copy.deepcopy(transformations) if transformations else []
+        self._reader = None
+        self._reader_pid = None
+
+    def get_reader(self) -> Union[Reader1, Reader2]:
+        """
+        The reader open in the *current* process. Opens a fresh reader
+        (its own independent file descriptor) the first time this is
+        accessed in a given process, or again if the process's pid has
+        changed since the cached reader was opened (i.e. we're now running in
+        a forked child that inherited a parent's reader object but must not
+        reuse its file descriptor). The stale inherited reader, if any, is
+        simply dropped rather than closed, since closing it would close the
+        underlying file description that the parent (or a sibling process)
+        may still be using.
+        """
+        pid = os.getpid()
+        if self._reader is None or self._reader_pid != pid:
+            self._reader = self.reader_cls(self.bag_path)
+            self._reader.open()
+            self._reader_pid = pid
+        return self._reader
+
+    def close(self) -> None:
+        """ Closes the reader open in the current process, if any. """
+        if self._reader is not None and self._reader_pid == os.getpid():
+            self._reader.close()
+        self._reader = None
+        self._reader_pid = None
 
     def __getitem__(self, idx: Union[int, slice, np.ndarray]) -> Union[np.ndarray, 'BagLazyImageArray']:
         if isinstance(idx, np.ndarray) and idx.dtype == bool:
             new_ts: List[Decimal] = [t for t, keep in zip(self.timestamps, idx) if keep]
-            return BagLazyImageArray(self.container, self.reader, self.conn_id,
+            return BagLazyImageArray(self.container, self.bag_path, self.conn_id,
                                      new_ts, self._header_to_rec_ns, self.msgtype,
-                                     self.typestore, self.transformations)
+                                     self.reader_cls, self.deserialize, self.transformations)
 
         if isinstance(idx, slice):
-            return BagLazyImageArray(self.container, self.reader, self.conn_id,
+            return BagLazyImageArray(self.container, self.bag_path, self.conn_id,
                                      self.timestamps[idx], self._header_to_rec_ns, self.msgtype,
-                                     self.typestore, self.transformations)
+                                     self.reader_cls, self.deserialize, self.transformations)
 
         target_ns: int = int(self.timestamps[idx] * Decimal('1e9'))
         rec_ns: int = self._header_to_rec_ns[target_ns]
-        conns = [c for c in self.reader.connections if c.id == self.conn_id]
-        for _, _, rawdata in self.reader.messages(connections=conns, start=rec_ns, stop=rec_ns + 1):
-            msg = self.typestore.deserialize_ros1(rawdata, self.msgtype)
+        reader = self.get_reader()
+        conns = [c for c in reader.connections if c.id == self.conn_id]
+        for _, _, rawdata in reader.messages(connections=conns, start=rec_ns, stop=rec_ns + 1):
+            msg = self.deserialize(rawdata, self.msgtype)
             if msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec != target_ns:
                 continue
             if self.msgtype == ImageData._COMPRESSED_MSGTYPE:
                 image, _ = ImageData._decode_compressed_image_msg(msg)
             else:
                 wire_encoding = ImageData.ImageEncoding.from_ros2_str(msg.encoding)
-                image = ImageData._decode_image_msg(
+                image = ImageData.decode_image_msg(
                     msg, wire_encoding, msg.height, msg.width).copy()
             for transform in self.transformations:
                 image = transform(image)
@@ -165,22 +216,19 @@ class ImageDataOnDisk(ImageData):
     ``.png`` and ``.npy`` folders where filenames encode timestamps.
     """
         
-    images: LazyImageArray # Not initalized here, but put here for visual code highlighting
-    _bag_reader: Union[Reader1, None]
+    images: Union[LazyImageArray, BagLazyImageArray] # Not initalized here, but put here for visual code highlighting
 
     def __init__(self, frame_id: str, timestamps: Union[np.ndarray, list], height: int, width: int,
                  encoding: ImageData.ImageEncoding, image_paths: List[Path],
-                 transformations: Union[List[Callable], None] = None,
-                 bag_reader: Union[Reader1, None] = None):
+                 transformations: Union[List[Callable], None] = None):
 
         super().__init__(frame_id, timestamps, height, width, encoding, None)
         transformations_copy = copy.deepcopy(transformations) if transformations else []
         self.images = LazyImageArray(self, image_paths, transformations_copy)
-        self._bag_reader = bag_reader
 
     def __del__(self) -> None:
-        if self._bag_reader is not None:
-            self._bag_reader.close()
+        if isinstance(self.images, BagLazyImageArray):
+            self.images.close()
 
     def _invalidate_cache(self):
         """ Hook for subclasses to clear cached data after mutations. No-op in ImageDataOnDisk. """
@@ -285,6 +333,36 @@ class ImageDataOnDisk(ImageData):
         self.width = new_width
         self.height = new_height
 
+    def set_above_threshold_to_zero(self, threshold: float) -> None:
+        """
+        Zero out every pixel strictly greater than threshold, applied lazily
+        via the transformation pipeline.
+
+        Intended for depth imagery, where zero is the conventional "no
+        measurement" sentinel, so out-of-range readings are marked invalid
+        rather than passed downstream as real geometry. Positive infinity is
+        zeroed too, since it compares greater than any finite threshold. NaN
+        is not, because every comparison against NaN is False.
+
+        Args:
+            threshold: Values strictly above this are set to zero. Must be
+                finite; a non-finite threshold would zero nothing at all.
+
+        Raises:
+            ValueError: If threshold is not finite.
+        """
+        if not np.isfinite(threshold):
+            raise ValueError(f"Threshold must be finite, got {threshold}.")
+
+        def _zero_above(image: np.ndarray, threshold=threshold) -> np.ndarray:
+            # Copy first: .npy images load as read-only memory-maps, so the
+            # masked write below would fail on the original array.
+            thresholded: np.ndarray = np.array(image, copy=True)
+            thresholded[thresholded > threshold] = 0
+            return thresholded
+
+        self.images.transformations.append(_zero_above)
+
     # =========================================================================
     # ============================ Class Methods ==============================
     # =========================================================================
@@ -369,10 +447,12 @@ class ImageDataOnDisk(ImageData):
     @classmethod
     def from_ros1_bag(cls, bag_path: Union[Path, str], img_topic: str) -> 'ImageDataOnDisk':
         """
-        Creates a class structure from a ROS1 bag file lazily.  The bag is
-        opened once and kept open for the lifetime of the returned object.
-        Only per-message index timestamps are loaded into memory; image bytes
-        are read on demand when a specific index is accessed.
+        Creates a class structure from a ROS1 bag file lazily. The bag is
+        opened once here to build the index, then closed; a fresh reader is
+        opened lazily (and independently per process) the first time image
+        bytes are actually accessed, see ``BagLazyImageArray``. Only
+        per-message index timestamps are loaded into memory; image bytes are
+        read on demand when a specific index is accessed.
 
         Args:
             bag_path (Path | str): Path to the ``.bag`` file.
@@ -382,50 +462,115 @@ class ImageDataOnDisk(ImageData):
         Raises:
             ValueError: If ``img_topic`` is not present in the bag.
         """
-        typestore = get_typestore(Stores.ROS1_NOETIC)
-        reader = Reader1(Path(bag_path))
+        # Header (seq, stamp.sec, stamp.nanosec) is always a message's first 12 bytes, little-endian.
+        return cls._from_bag(bag_path, img_topic, Reader1, get_typestore(Stores.ROS1_NOETIC).deserialize_ros1,
+                             struct.Struct('<II'))
+
+    @classmethod
+    def from_ros2_bag(cls, bag_path: Union[Path, str], img_topic: str) -> 'ImageDataOnDisk':
+        """
+        Creates a class structure from a ROS2 bag lazily, in the same way as
+        ``from_ros1_bag``: the bag is indexed once here, and image bytes are
+        read on demand (with a reader opened independently per process) when
+        a specific index is accessed. Messages must be little-endian CDR, which
+        is checked with the first message's CDR encapsulation header.
+
+        Args:
+            bag_path (Path | str): Path to the ROS2 bag directory.
+            img_topic (str): Topic name of the ``sensor_msgs/msg/Image`` or
+                ``sensor_msgs/msg/CompressedImage`` stream.
+        Returns:
+            ImageDataOnDisk: Instance of this class.
+        Raises:
+            ValueError: If ``img_topic`` is not present in the bag, or the
+                messages are not little-endian CDR.
+        """
+        # A 4-byte CDR encapsulation header precedes stamp.sec (int32) and stamp.nanosec (uint32).
+        typestore = Ros2BagWrapper(bag_path, None).get_typestore()
+        return cls._from_bag(bag_path, img_topic, Reader2, typestore.deserialize_cdr, struct.Struct('<iI'),
+                             require_little_endian_cdr=True)
+
+    @classmethod
+    def _from_bag(cls, bag_path: Union[Path, str], img_topic: str, reader_cls: Union[Type[Reader1], Type[Reader2]],
+                  deserialize: Callable, header_stamp_struct: struct.Struct,
+                  require_little_endian_cdr: bool = False) -> 'ImageDataOnDisk':
+        """
+        Indexes an image topic in a ROS1 or ROS2 bag and returns an instance
+        backed by a ``BagLazyImageArray``. Every message's header stamp is read
+        directly from its raw bytes with ``header_stamp_struct`` at offset 4,
+        which is checked against the fully deserialized first message.
+
+        Args:
+            bag_path (Path | str): Path to the bag.
+            img_topic (str): Topic name of the image stream.
+            reader_cls (Type[Reader1] | Type[Reader2]): rosbags reader class for the bag format.
+            deserialize (Callable): Typestore method that deserializes a raw message for the bag format.
+            header_stamp_struct (struct.Struct): Layout of ``(stamp.sec, stamp.nanosec)`` at byte offset 4.
+            require_little_endian_cdr (bool): If True, require the first message's CDR encapsulation header to
+                declare little-endian byte order (ROS2 bags).
+        Returns:
+            ImageDataOnDisk: Instance of this class.
+        Raises:
+            ValueError: If ``img_topic`` is not present in the bag, the
+                stamp read with ``header_stamp_struct`` doesn't match the
+                deserialized first message's, or ``require_little_endian_cdr``
+                is True and the first message isn't little-endian CDR.
+        """
+        bag_path = Path(bag_path)
+        reader = reader_cls(bag_path)
         reader.open()
 
-        conns = [c for c in reader.connections if c.topic == img_topic]
-        if not conns:
-            reader.close()
-            raise ValueError(f"Topic {img_topic!r} not found in bag {bag_path}.")
-        conn = conns[0]
+        try:
+            conns = [c for c in reader.connections if c.topic == img_topic]
+            if not conns:
+                raise ValueError(f"Topic {img_topic!r} not found in bag {bag_path}.")
+            conn = conns[0]
 
-        # Single pass: extract metadata from the first message and build a
-        # {header_stamp_ns -> recording_time_ns} mapping for all messages.
-        frame_id: str = ''
-        height: int = 0
-        width: int = 0
-        encoding: ImageData.ImageEncoding = ImageData.ImageEncoding.RGB8
-        pairs: List[tuple] = []  # (header_stamp: Decimal, recording_time_ns: int)
+            # Single pass: extract metadata from the first message and build a
+            # {header_stamp_ns -> recording_time_ns} mapping for all messages.
+            frame_id: str = ''
+            height: int = 0
+            width: int = 0
+            encoding: ImageData.ImageEncoding = ImageData.ImageEncoding.RGB8
+            pairs: List[tuple] = []  # (header_stamp: Decimal, recording_time_ns: int)
 
-        num_msgs = conn.msgcount
-        pbar = tqdm.tqdm(total=num_msgs, desc="Indexing Images...", unit=" msgs")
-        for _, rec_ns, rawdata in reader.messages(connections=conns):
-            msg = typestore.deserialize_ros1(rawdata, conn.msgtype)
-            if not pairs:
-                frame_id = msg.header.frame_id
-                if conn.msgtype == ImageData._COMPRESSED_MSGTYPE:
-                    first_image, encoding = ImageData._decode_compressed_image_msg(msg)
-                    height, width = first_image.shape[:2]
+            num_msgs = conn.msgcount
+            pbar = tqdm.tqdm(total=num_msgs, desc="Indexing Images...", unit=" msgs")
+            for _, rec_ns, rawdata in reader.messages(connections=conns):
+                if not pairs:
+                    # Byte 1 of the CDR encapsulation header is 0x01 for little-endian, 0x00 for big-endian
+                    if require_little_endian_cdr and rawdata[1] != 0x01:
+                        raise ValueError(f"Messages in topic {img_topic!r} of bag {bag_path} aren't "
+                                         f"little-endian CDR.")
+                    msg = deserialize(rawdata, conn.msgtype)
+                    frame_id = msg.header.frame_id
+                    if conn.msgtype == ImageData._COMPRESSED_MSGTYPE:
+                        first_image, encoding = ImageData._decode_compressed_image_msg(msg)
+                        height, width = first_image.shape[:2]
+                    else:
+                        height = msg.height
+                        width = msg.width
+                        encoding = ImageData.ImageEncoding.from_ros2_str(msg.encoding)
+                    sec, nanosec = msg.header.stamp.sec, msg.header.stamp.nanosec
+                    if header_stamp_struct.unpack_from(rawdata, 4) != (sec, nanosec):
+                        raise ValueError(f"Header stamps in topic {img_topic!r} of bag {bag_path} aren't laid "
+                                         f"out as {header_stamp_struct.format!r} at byte offset 4.")
                 else:
-                    height = msg.height
-                    width = msg.width
-                    encoding = ImageData.ImageEncoding.from_ros2_str(msg.encoding)
-            stamp = msg.header.stamp
-            h_stamp = Decimal(stamp.sec) + Decimal(stamp.nanosec) * Decimal('1e-9')
-            pairs.append((h_stamp, rec_ns))
-            pbar.update(1)
-        pbar.close()
+                    sec, nanosec = header_stamp_struct.unpack_from(rawdata, 4)
+                h_stamp = Decimal(sec) + Decimal(nanosec) * Decimal('1e-9')
+                pairs.append((h_stamp, rec_ns))
+                pbar.update(1)
+            pbar.close()
+        finally:
+            reader.close()
 
         pairs.sort(key=lambda p: p[0])
         timestamps: List[Decimal] = [p[0] for p in pairs]
         header_to_rec_ns: dict = {int(p[0] * Decimal('1e9')): p[1] for p in pairs}
 
-        instance = cls(frame_id, timestamps, height, width, encoding, [], bag_reader=reader)
-        instance.images = BagLazyImageArray(instance, reader, conn.id, timestamps,
-                                            header_to_rec_ns, conn.msgtype, typestore)
+        instance = cls(frame_id, timestamps, height, width, encoding, [])
+        instance.images = BagLazyImageArray(instance, bag_path, conn.id, timestamps, header_to_rec_ns,
+                                            conn.msgtype, reader_cls, deserialize)
         return instance
 
     # =========================================================================
