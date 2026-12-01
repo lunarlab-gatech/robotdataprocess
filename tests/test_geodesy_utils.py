@@ -57,6 +57,13 @@ class TestGeodesyUtils(unittest.TestCase):
                 self.assertEqual(enu.shape, (len(ecef), 3))
                 np.testing.assert_allclose(enu, expected, rtol=0, atol=1e-6)
 
+    def test_ecef_to_enu_multiple_points_and_decimal_origin(self):
+        """ Test that each row is converted about the same origin and a Decimal object origin is accepted. """
+        origin = np.array([Decimal('0'), Decimal('90'), Decimal('0')], dtype=object)
+        ecef = np.array([[0, self.A, 0], [self.A, 0, 0], [0, 0, self.B]], dtype=np.float64)
+        enu = geodesy_utils.ecef_to_enu(ecef, origin)
+        np.testing.assert_allclose(enu, [[0, 0, 0], [-self.A, 0, -self.A], [0, self.B, -self.A]], rtol=0, atol=1e-6)
+
     def test_geoid_to_ellipsoid_height(self):
         """ Test that each model's geoid heights (from GeographicLib) are added, leaving latitude/longitude unchanged. """
         lat_lon_geoid = np.array([[33.7756, -84.3963, 287.5], [0, 0, 0], [0, 90, 0],

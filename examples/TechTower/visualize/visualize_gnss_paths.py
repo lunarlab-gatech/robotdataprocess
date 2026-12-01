@@ -66,17 +66,18 @@ def main():
     dog = GNSSData.from_gpx(data_dir / 'dog.gpx', 'dog_gnss', GNSSData.AltitudeReference.GEOID_EGM2008)
     drone = GNSSData.from_gpx(data_dir / 'drone.gpx', 'drone_gnss', GNSSData.AltitudeReference.GEOID_EGM2008)
 
-    origin = drone.lat_lon_alt[0]
+    # Median of the first fixes, as the very first fix can be a startup outlier
+    origin = np.median(dec_arr_to_float_arr(drone.lat_lon_alt[:10]), axis=0)
     dog_path = dog.to_PathData('enu', origin)
     drone_path = drone.to_PathData('enu', origin)
 
     all_lat_lon = dec_arr_to_float_arr(np.concatenate((dog.lat_lon_alt[:, :2], drone.lat_lon_alt[:, :2])))
     with tempfile.TemporaryDirectory() as tmp_dir:
         image_path = Path(tmp_dir) / 'satellite.png'
-        x_edge_m, center_m = download_satellite_image(all_lat_lon, dec_arr_to_float_arr(origin[:2]), 20.0, image_path)
+        x_edge_m, center_m = download_satellite_image(all_lat_lon, origin[:2], 20.0, image_path)
         _, ax = plt.subplots()
         PathData.visualize_2D([dog_path, drone_path], [False, False], ['#1f77b4', '#ff7f0e'], ['Dog', 'Drone'],
-                              background_image_path=str(image_path), background_image_x_edge=x_edge_m,
+                              line_width=2.0, background_image_path=str(image_path), background_image_x_edge=x_edge_m,
                               background_image_extent_offsets=center_m, ax=ax, label_suffixes=False,
                               exact_est_colors=True)
         ax.text(0.01, 0.01, "Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community",
