@@ -14,10 +14,12 @@ import numpy as np
 from numpy.typing import NDArray
 from pathlib import Path
 import re
+from ..ros.Ros2BagWrapper import Ros2BagWrapper
 from rosbags.rosbag1 import Reader as Reader1
+from rosbags.rosbag2 import Reader as Reader2
 from rosbags.typesys import Stores, get_typestore
 from typeguard import typechecked
-from typing import Any, List, Optional, Tuple, Union
+from typing import Any, Callable, List, Optional, Tuple, Type, Union
 import yaml
 from .ImageData.ImageData import ImageData
 
@@ -615,12 +617,79 @@ class CameraData(SequentialData):
             NotImplementedError: If the distortion model in the message is not
                 supported.
         """
+        return cls._from_bag(bag_path, camera_info_topic, camera_model, timeshift_cam_imu, Reader1,
+                             get_typestore(Stores.ROS1_NOETIC).deserialize_ros1, ('K', 'D', 'R', 'P'))
+
+    @classmethod
+    def from_ros2_bag(cls, bag_path: Union[Path, str], camera_info_topic: str,
+                      camera_model: Union[CameraData.CameraModel, None] = None,
+                      timeshift_cam_imu: float = 0.0) -> CameraData:
+        """
+        Load a CameraData instance from a ``sensor_msgs/msg/CameraInfo`` topic
+        in a ROS2 bag, in the same way as ``from_ros1_bag``: only the first
+        message is read, and the camera projection model and camera-IMU time
+        offset must be supplied by the caller.
+
+        Args:
+            bag_path: Path to the ROS2 bag directory.
+            camera_info_topic: Topic name of the ``sensor_msgs/msg/CameraInfo``
+                stream.
+            camera_model: The camera projection model. Defaults to
+                ``CameraModel.PINHOLE``.
+            timeshift_cam_imu: Time offset between camera and IMU clocks, in
+                seconds, such that ``t_imu = t_cam + timeshift_cam_imu``.
+                Defaults to 0.
+
+        Returns:
+            CameraData: Instance populated with the calibration from the first
+            message.
+
+        Raises:
+            ValueError: If ``camera_info_topic`` is not present in the bag or
+                the bag contains no messages on that topic.
+            NotImplementedError: If the distortion model in the message is not
+                supported.
+        """
+        typestore = Ros2BagWrapper(bag_path, None).get_typestore()
+        return cls._from_bag(bag_path, camera_info_topic, camera_model, timeshift_cam_imu, Reader2,
+                             typestore.deserialize_cdr, ('k', 'd', 'r', 'p'))
+
+    @classmethod
+    def _from_bag(cls, bag_path: Union[Path, str], camera_info_topic: str,
+                  camera_model: Union[CameraData.CameraModel, None], timeshift_cam_imu: float,
+                  reader_cls: Union[Type[Reader1], Type[Reader2]], deserialize: Callable,
+                  matrix_field_names: Tuple[str, str, str, str]) -> CameraData:
+        """
+        Load a CameraData instance from the first ``CameraInfo`` message on a
+        topic in a ROS1 or ROS2 bag.
+
+        Args:
+            bag_path: Path to the bag.
+            camera_info_topic: Topic name of the ``CameraInfo`` stream.
+            camera_model: The camera projection model. Defaults to
+                ``CameraModel.PINHOLE``.
+            timeshift_cam_imu: Time offset between camera and IMU clocks, in
+                seconds, such that ``t_imu = t_cam + timeshift_cam_imu``.
+            reader_cls: rosbags reader class for the bag format.
+            deserialize: Typestore method that deserializes a raw message for
+                the bag format.
+            matrix_field_names: Message field names of ``(K, D, R, P)``, which
+                are uppercase in ROS1 and lowercase in ROS2.
+
+        Returns:
+            CameraData: Instance populated with the calibration from the first
+            message.
+
+        Raises:
+            ValueError: If ``camera_info_topic`` is not present in the bag or
+                the bag contains no messages on that topic.
+            NotImplementedError: If the distortion model in the message is not
+                supported.
+        """
         if camera_model is None:
             camera_model = CameraData.CameraModel.PINHOLE
 
-        typestore = get_typestore(Stores.ROS1_NOETIC)
-
-        with Reader1(Path(bag_path)) as reader:
+        with reader_cls(Path(bag_path)) as reader:
             conns = [c for c in reader.connections if c.topic == camera_info_topic]
             if not conns:
                 raise ValueError(
@@ -629,21 +698,22 @@ class CameraData(SequentialData):
 
             msg = None
             for _, _, rawdata in reader.messages(connections=conns):
-                msg = typestore.deserialize_ros1(rawdata, conn.msgtype)
+                msg = deserialize(rawdata, conn.msgtype)
                 break
 
             if msg is None:
                 raise ValueError(
                     f"No messages found on topic {camera_info_topic!r} in bag {bag_path}.")
 
+            K_field, D_field, R_field, P_field = matrix_field_names
             frame_id = msg.header.frame_id
             width = int(msg.width)
             height = int(msg.height)
             distortion_model = CameraData.DistortionModel.from_ros_str(msg.distortion_model)
-            K = np.array(msg.K, dtype=np.float64).reshape(3, 3)
-            D = np.array(msg.D, dtype=np.float64).flatten()
-            R = np.array(msg.R, dtype=np.float64).reshape(3, 3)
-            P = np.array(msg.P, dtype=np.float64).reshape(3, 4)
+            K = np.array(getattr(msg, K_field), dtype=np.float64).reshape(3, 3)
+            D = np.array(getattr(msg, D_field), dtype=np.float64).flatten()
+            R = np.array(getattr(msg, R_field), dtype=np.float64).reshape(3, 3)
+            P = np.array(getattr(msg, P_field), dtype=np.float64).reshape(3, 4)
 
         return cls(frame_id=frame_id, width=width, height=height,
                    distortion_model=distortion_model, camera_model=camera_model,
