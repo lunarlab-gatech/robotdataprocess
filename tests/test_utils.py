@@ -1,5 +1,12 @@
 import os
+from pyproj.exceptions import ProjError
+import unittest
 import urllib.request
+
+def skip_if_proj_grid_offline(test_case: unittest.TestCase, error: ProjError) -> None:
+    """ Skips ``test_case`` if ``error`` means a PROJ grid (e.g. EGM2008) is uncached and the network is unavailable. """
+    if "Network error" in str(error):
+        test_case.skipTest(f"PROJ grid not cached and network unavailable: {error}")
 
 def safe_urlretrieve(url, dest_path):
     """
