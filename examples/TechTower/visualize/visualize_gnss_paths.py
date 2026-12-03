@@ -1,58 +1,12 @@
 import getpass
-import json
 import matplotlib.pyplot as plt
 import numpy as np
 from pathlib import Path
-from pyproj import Transformer
 from robotdataprocess.data_types.GNSSData import GNSSData
 from robotdataprocess.data_types.PathData import PathData
 from robotdataprocess.utils.conversion_utils import dec_arr_to_float_arr
+from robotdataprocess.utils.visualization_utils import download_satellite_image
 import tempfile
-from typing import Tuple
-import urllib.parse
-import urllib.request
-
-def download_satellite_image(lat_lon: np.ndarray, origin_lat_lon: np.ndarray, margin_m: float,
-                             image_path: Path) -> Tuple[float, Tuple[float, float]]:
-    """
-    Downloads Esri World Imagery covering ``lat_lon`` plus a margin, as a north-up PNG with square pixels, and
-    returns where it lies in the ENU frame centered at ``origin_lat_lon``. Figures using it must credit "Source:
-    Esri, Vantor, Earthstar Geographics, and the GIS User Community".
-
-    Args:
-        lat_lon (np.ndarray): (N, 2) latitude and longitude (deg) of the points the image must cover.
-        origin_lat_lon (np.ndarray): Latitude and longitude (deg) of the ENU frame origin.
-        margin_m (float): Extra imagery to include on each side of the points, in meters.
-        image_path (Path): Where to save the PNG.
-    Returns:
-        Tuple[float, Tuple[float, float]]: The image's half-width (m) and its center (east, north) in meters, as
-            expected by ``PathData.visualize_2D``'s ``background_image_x_edge`` and
-            ``background_image_extent_offsets``.
-    """
-    # Web Mercator is conformal and north-up, but stretches true meters by 1/cos(latitude)
-    to_mercator: Transformer = Transformer.from_crs("EPSG:4326", "EPSG:3857", always_xy=True)
-    x, y = to_mercator.transform(lat_lon[:, 1], lat_lon[:, 0])
-    x0, y0 = to_mercator.transform(origin_lat_lon[1], origin_lat_lon[0])
-    meters_per_mercator: float = np.cos(np.radians(origin_lat_lon[0]))
-    margin: float = margin_m / meters_per_mercator
-    xmin, xmax, ymin, ymax = x.min() - margin, x.max() + margin, y.min() - margin, y.max() + margin
-
-    # Request an image whose shape matches the box, then use the extent the server actually returned
-    width_px: int = 1600
-    height_px: int = round(width_px * (ymax - ymin) / (xmax - xmin))
-    params: dict = {'bbox': f'{xmin},{ymin},{xmax},{ymax}', 'bboxSR': 3857, 'imageSR': 3857,
-                    'size': f'{width_px},{height_px}', 'format': 'png', 'f': 'json'}
-    url: str = ('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/export?'
-                + urllib.parse.urlencode(params))
-    with urllib.request.urlopen(url, timeout=60) as response:
-        result: dict = json.load(response)
-    urllib.request.urlretrieve(result['href'], image_path)
-
-    extent: dict = result['extent']
-    x_edge_m: float = (extent['xmax'] - extent['xmin']) / 2 * meters_per_mercator
-    center_m: Tuple[float, float] = (((extent['xmin'] + extent['xmax']) / 2 - x0) * meters_per_mercator,
-                                     ((extent['ymin'] + extent['ymax']) / 2 - y0) * meters_per_mercator)
-    return x_edge_m, center_m
 
 def main():
     """
@@ -63,8 +17,8 @@ def main():
     user = getpass.getuser()
     data_dir = Path('/media') / user / 'T73' / 'TechTower_Dataset' / 'V1.0' / 'data'
 
-    dog = GNSSData.from_gpx(data_dir / 'dog.gpx', 'dog_gnss', GNSSData.AltitudeReference.GEOID_EGM2008)
-    drone = GNSSData.from_gpx(data_dir / 'drone.gpx', 'drone_gnss', GNSSData.AltitudeReference.GEOID_EGM2008)
+    dog = GNSSData.from_gpx(data_dir / 'Go2.gpx', 'dog_gnss', GNSSData.AltitudeReference.GEOID_EGM2008)
+    drone = GNSSData.from_gpx(data_dir / 'Thunderstrike.gpx', 'drone_gnss', GNSSData.AltitudeReference.GEOID_EGM2008)
 
     # Median of the first fixes, as the very first fix can be a startup outlier
     origin = np.median(dec_arr_to_float_arr(drone.lat_lon_alt[:10]), axis=0)
