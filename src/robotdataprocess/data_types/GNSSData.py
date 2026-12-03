@@ -7,8 +7,11 @@ import numpy as np
 from numpy.typing import NDArray
 from .PathData import PathData
 from pathlib import Path
+from ..ros.Ros2BagWrapper import Ros2BagWrapper
 # from rosbags.rosbag1 import Reader as Reader1
+from rosbags.rosbag2 import Reader as Reader2
 # from rosbags.typesys import Stores, get_typestore
+from rosbags.typesys.store import Typestore
 from .SequentialData import SequentialData
 from ..utils.time_utils import iso8601_utc_to_decimal
 # import tqdm
@@ -231,6 +234,61 @@ class GNSSData(SequentialData):
             lat_lon_alt.append([Decimal(fields[col['LatitudeDegrees']]), Decimal(fields[col['LongitudeDegrees']]),
                                 Decimal(fields[col['AltitudeMeters']])])
         return cls(frame_id, timestamps, lat_lon_alt, cls.AltitudeReference.ELLIPSOID)
+
+    @classmethod
+    @typechecked
+    def from_ros2_bag(cls, bag_path: Union[Path, str], gnss_topic: str, frame_id: str,
+                      external_msgs_path: Union[Path, str], altitude_reference: 'GNSSData.AltitudeReference') -> 'GNSSData':
+        """
+        Creates a class structure from a ROS2 bag topic of PX4 ``px4_msgs/SensorGps`` messages, timestamped by the
+        receiver's ``time_utc_usec``. Messages whose ``time_utc_usec`` is 0, which PX4 sends before the receiver
+        knows UTC, are skipped. Altitudes come from ``altitude_msl_m``, as some PX4 GPS drivers copy it into
+        ``altitude_ellipsoid_m``, and the message does not say which geoid it uses, so the caller must provide it.
+
+        Args:
+            bag_path (Path | str): Path to the ROS2 bag.
+            gnss_topic (str): Topic of the SensorGps messages.
+            frame_id (str): The frame where this GNSS data was collected.
+            external_msgs_path (Path | str): Directory containing ``px4_msgs/msg/SensorGps.msg``.
+            altitude_reference (GNSSData.AltitudeReference): Surface that ``altitude_msl_m`` is measured from.
+        Returns:
+            GNSSData: Instance of this class.
+        Raises:
+            ValueError: If ``gnss_topic`` is not in the bag, a message has an RTK or extrapolated ``fix_type`` (which
+                ``GNSSData.FixType`` cannot represent), or no message has a UTC time.
+        """
+
+        # Get the typestore with the SensorGps definition, ensuring the topic exists
+        bag_wrapper = Ros2BagWrapper(bag_path, external_msgs_path)
+        typestore: Typestore = bag_wrapper.get_typestore()
+        bag_wrapper.get_topic_count(gnss_topic)
+
+        # Map PX4 fix types to ours; PX4 uses both 0 and 1 for no fix
+        px4_to_fix: dict = {0: cls.FixType.NO_FIX, 1: cls.FixType.NO_FIX, 2: cls.FixType.TWO_D,
+                            3: cls.FixType.THREE_D, 4: cls.FixType.DGPS}
+
+        # Extract the values from each message with a UTC time, converting microseconds to seconds exactly
+        timestamps: List[Decimal] = []
+        lat_lon_alt: List[List[Decimal]] = []
+        fix: List['GNSSData.FixType'] = []
+        sat: List[int] = []
+        with Reader2(bag_path) as reader:
+            connections = [x for x in reader.connections if x.topic == gnss_topic]
+            for conn, _, rawdata in reader.messages(connections=connections):
+                msg = typestore.deserialize_cdr(rawdata, conn.msgtype)
+                if msg.time_utc_usec == 0:
+                    continue
+                if msg.fix_type not in px4_to_fix:
+                    raise ValueError(f"SensorGps fix_type {msg.fix_type} on {gnss_topic!r} is not supported; only "
+                                     f"{list(px4_to_fix)} can be represented as a GNSSData.FixType.")
+                timestamps.append(Decimal(msg.time_utc_usec) / Decimal(1000000))
+                lat_lon_alt.append([Decimal(str(msg.latitude_deg)), Decimal(str(msg.longitude_deg)),
+                                    Decimal(str(msg.altitude_msl_m))])
+                fix.append(px4_to_fix[msg.fix_type])
+                sat.append(msg.satellites_used)
+        if not timestamps:
+            raise ValueError(f"No messages on {gnss_topic!r} have a UTC time (time_utc_usec is 0 in all of them).")
+        return cls(frame_id, timestamps, lat_lon_alt, altitude_reference, fix, sat)
 
     # TODO: Restore once tested, along with position_covariance, position_covariance_type, status, and service
     # @classmethod
