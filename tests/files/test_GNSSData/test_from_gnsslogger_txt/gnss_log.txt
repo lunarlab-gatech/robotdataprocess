@@ -1,0 +1,18 @@
+#
+# Header Description:
+#
+# Version: v3.1.1.3 Platform: 16 Manufacturer: samsung Model: SM-A536V GNSS Hardware Model Name: S.LSI,K050
+#
+# UncalAccel,utcTimeMillis,elapsedRealtimeNanos,UncalAccelXMps2,UncalAccelYMps2,UncalAccelZMps2,BiasXMps2,BiasYMps2,BiasZMps2,CalibrationAccuracy
+#
+# Fix,Provider,LatitudeDegrees,LongitudeDegrees,AltitudeMeters,SpeedMps,AccuracyMeters,BearingDegrees,UnixTimeMillis,SpeedAccuracyMps,BearingAccuracyDegrees,elapsedRealtimeNanos,VerticalAccuracyMeters,MockLocation,NumberOfUsedSignals,VerticalSpeedAccuracyMps,SolutionType,ExtraKeyValuePairs
+#
+# Status,UnixTimeMillis,SignalCount,SignalIndex,ConstellationType,Svid,CarrierFrequencyHz,Cn0DbHz,AzimuthDegrees,ElevationDegrees,UsedInFix,HasAlmanacData,HasEphemerisData,BasebandCn0DbHz
+#
+UncalAccel,1796313068300,464806059000000,0.39264908,3.3446999,9.873688,0.0,0.0,0.0,3
+Fix,FLP,33.7719658000,-84.3956554000,273.549560546875,0.0,10.852,,1796313068336,1.0630779,,464806095843530,1.6907098,0,,,,
+Status,1796313069000,14,0,1,16,1575420000,20.60,194.0,69.5,1,0,1,15.6
+Fix,GPS,33.7719654059,-84.3957377505,257.0,0.44,14.0,212.7,1796313069000,2.06,53.0,464807093854298,22.0,0,,,,maxCn0=30|meanCn0=24|satellites=8
+Fix,FLP,33.7719589000,-84.3956588000,273.5511779785156,0.0,10.529,,1796313069334,1.3548216,,464807093854298,1.6925566,0,,,,
+UncalAccel,1796313069400,464807159000000,0.39264908,3.3446999,9.873688,0.0,0.0,0.0,3
+Fix,GPS,33.7719505280,-84.3957393430,-12.25,0.44,14.0,208.6,1796313070000,1.55,60.6,464808111706490,21.0,0,,,,maxCn0=30|meanCn0=23|satellites=10

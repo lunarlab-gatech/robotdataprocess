@@ -13,7 +13,7 @@ from .SequentialData import SequentialData
 from ..utils.time_utils import iso8601_utc_to_decimal
 # import tqdm
 from typeguard import typechecked
-from typing import List, Optional, Union
+from typing import List, Optional, Tuple, Union
 import xml.etree.ElementTree as ET
 
 @typechecked
@@ -171,6 +171,66 @@ class GNSSData(SequentialData):
             raise ValueError("Only some <trkpt> elements have <sat>.")
         sat: Optional[list] = None if sat_strs[0] is None else [int(s) for s in sat_strs]
         return cls(frame_id, timestamps, lat_lon_alt, altitude_reference, fix, sat)
+
+    @classmethod
+    @typechecked
+    def from_gnsslogger_txt(cls, txt_path: Union[Path, str], frame_id: str, provider: str) -> 'GNSSData':
+        """
+        Creates a class structure from the ``Fix`` rows of a GnssLogger (Android app) ``.txt`` log whose ``Provider``
+        is ``provider``, such as ``'GPS'`` for the GNSS chipset's fixes or ``'FLP'`` for Android's Fused Location
+        Provider. Columns are found by name in the file's ``# Fix,...`` header line, and all other record types (raw
+        measurements, IMU, etc.) are ignored. Altitudes are WGS-84 ellipsoid heights, as Android documents for
+        ``Location``, and the log has no fix type or satellite count, so ``fix`` and ``sat`` are None.
+
+        Args:
+            txt_path (Path | str): Path to the GnssLogger .txt file.
+            frame_id (str): The frame where this GNSS data was collected.
+            provider (str): Value of the ``Provider`` column whose rows to load.
+        Returns:
+            GNSSData: Instance of this class.
+        Raises:
+            ValueError: If the file has no ``# Fix`` header line, the header lacks a needed column (as in older
+                GnssLogger versions), no Fix row has ``provider``, or one of those rows is missing a needed value.
+        """
+
+        # Collect the Fix header and rows, keeping line numbers for error messages
+        header: Optional[List[str]] = None
+        rows: List[Tuple[int, List[str]]] = []
+        with open(txt_path) as f:
+            for line_num, line in enumerate(f, start=1):
+                fields: List[str] = line.rstrip('\n').split(',')
+                if fields[0] == '# Fix':
+                    header = fields
+                elif fields[0] == 'Fix':
+                    rows.append((line_num, fields))
+        if header is None:
+            raise ValueError(f"GnssLogger file {txt_path} has no '# Fix' header line.")
+
+        # Locate the needed columns by name
+        needed: List[str] = ['Provider', 'LatitudeDegrees', 'LongitudeDegrees', 'AltitudeMeters', 'UnixTimeMillis']
+        missing: List[str] = [name for name in needed if name not in header]
+        if missing:
+            raise ValueError(f"The '# Fix' header of {txt_path} is missing columns {missing}; only GnssLogger v3 "
+                             f"logs are supported.")
+        col: dict = {name: header.index(name) for name in needed}
+
+        # Keep only the requested provider's rows
+        provider_rows: List[Tuple[int, List[str]]] = [(n, r) for n, r in rows if r[col['Provider']] == provider]
+        if not provider_rows:
+            found: List[str] = sorted({r[col['Provider']] for _, r in rows})
+            raise ValueError(f"No Fix rows with provider {provider!r} in {txt_path}; found providers {found}.")
+
+        # Extract the values, converting milliseconds to seconds exactly
+        timestamps: List[Decimal] = []
+        lat_lon_alt: List[List[Decimal]] = []
+        for line_num, fields in provider_rows:
+            for name in needed[1:]:
+                if fields[col[name]] == '':
+                    raise ValueError(f"Fix on line {line_num} of {txt_path} is missing {name}.")
+            timestamps.append(Decimal(fields[col['UnixTimeMillis']]) / Decimal(1000))
+            lat_lon_alt.append([Decimal(fields[col['LatitudeDegrees']]), Decimal(fields[col['LongitudeDegrees']]),
+                                Decimal(fields[col['AltitudeMeters']])])
+        return cls(frame_id, timestamps, lat_lon_alt, cls.AltitudeReference.ELLIPSOID)
 
     # TODO: Restore once tested, along with position_covariance, position_covariance_type, status, and service
     # @classmethod

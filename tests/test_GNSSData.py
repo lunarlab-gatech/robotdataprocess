@@ -14,6 +14,11 @@ import unittest
 class TestGNSSData(unittest.TestCase):
 
     FIXTURE_DIR = Path('.', 'tests', 'files', 'test_GNSSData', 'test_from_gpx').absolute()
+    GNSSLOGGER_FIXTURE_DIR = Path('.', 'tests', 'files', 'test_GNSSData', 'test_from_gnsslogger_txt').absolute()
+    FIX_HEADER = ('# Fix,Provider,LatitudeDegrees,LongitudeDegrees,AltitudeMeters,SpeedMps,AccuracyMeters,'
+                  'BearingDegrees,UnixTimeMillis,SpeedAccuracyMps,BearingAccuracyDegrees,elapsedRealtimeNanos,'
+                  'VerticalAccuracyMeters,MockLocation,NumberOfUsedSignals,VerticalSpeedAccuracyMps,SolutionType,'
+                  'ExtraKeyValuePairs\n')
     GPX11_NS = 'http://www.topografix.com/GPX/1/1'
     VALID_TRKPT = '<trkpt lat="1.5" lon="2.5"><ele>3.5</ele><time>2024-03-10T00:00:01Z</time></trkpt>'
 
@@ -109,6 +114,52 @@ class TestGNSSData(unittest.TestCase):
                     gpx_path.write_text(text)
                     with self.assertRaisesRegex(ValueError, message):
                         GNSSData.from_gpx(gpx_path, 'gnss_link', GNSSData.AltitudeReference.UNKNOWN)
+
+    def test_from_gnsslogger_txt(self):
+        """ Test that only Fix rows of the requested provider are loaded, with exact Decimal values and ms timestamps. """
+        txt_path = self.GNSSLOGGER_FIXTURE_DIR / 'gnss_log.txt'
+        cases = [
+            ("GPS", [Decimal('1796313069'), Decimal('1796313070')],
+             [[Decimal('33.7719654059'), Decimal('-84.3957377505'), Decimal('257.0')],
+              [Decimal('33.7719505280'), Decimal('-84.3957393430'), Decimal('-12.25')]]),
+            ("FLP", [Decimal('1796313068.336'), Decimal('1796313069.334')],
+             [[Decimal('33.7719658000'), Decimal('-84.3956554000'), Decimal('273.549560546875')],
+              [Decimal('33.7719589000'), Decimal('-84.3956588000'), Decimal('273.5511779785156')]])]
+        for provider, timestamps, lat_lon_alt in cases:
+            for path_arg in [txt_path, str(txt_path)]:
+                with self.subTest(provider=provider, path_type=type(path_arg).__name__):
+                    gnss = GNSSData.from_gnsslogger_txt(path_arg, 'phone_gnss', provider)
+
+                    self.assertEqual(gnss.frame_id, 'phone_gnss')
+                    self.assertIs(gnss.altitude_reference, GNSSData.AltitudeReference.ELLIPSOID)
+                    self.assertEqual(gnss.timestamps.tolist(), timestamps)
+                    self.assertEqual(gnss.lat_lon_alt.shape, (2, 3))
+                    self.assertEqual(gnss.lat_lon_alt.tolist(), lat_lon_alt)
+                    self.assertEqual([str(ts) for ts in gnss.timestamps], [str(ts) for ts in timestamps])
+                    self.assertEqual([str(v) for v in gnss.lat_lon_alt[0]], [str(v) for v in lat_lon_alt[0]])
+                    self.assertIsNone(gnss.fix)
+                    self.assertIsNone(gnss.sat)
+
+    def test_from_gnsslogger_txt_invalid_files_raise(self):
+        """ Test that a missing or old Fix header, absent provider, or missing altitude raises a ValueError naming it. """
+        gps_row = 'Fix,GPS,33.77,-84.39,257.0,0.44,14.0,212.7,1796313069000,2.06,53.0,464807093854298,22.0,0,,,,\n'
+        cases = [
+            ("no_fix_header", gps_row, "GPS", "no '# Fix' header"),
+            ("old_fix_header", '# Fix,Provider,Latitude,Longitude,Altitude,Speed,Accuracy,(UTC)TimeInMs\n'
+             'Fix,gps,33.77,-84.39,257.0,0.44,14.0,1796313069000\n', "gps",
+             r"missing columns \['LatitudeDegrees', 'LongitudeDegrees', 'AltitudeMeters', 'UnixTimeMillis'\]"),
+            ("provider_absent", self.FIX_HEADER + gps_row, "FLP", "No Fix rows with provider 'FLP'.*'GPS'"),
+            ("no_fix_rows", self.FIX_HEADER, "GPS", "No Fix rows with provider 'GPS'"),
+            ("missing_altitude", self.FIX_HEADER + gps_row.replace('257.0', ''), "GPS",
+             "line 2 .*missing AltitudeMeters"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            for name, text, provider, message in cases:
+                with self.subTest(case=name):
+                    txt_path = Path(tmp_dir) / f'{name}.txt'
+                    txt_path.write_text(text)
+                    with self.assertRaisesRegex(ValueError, message):
+                        GNSSData.from_gnsslogger_txt(txt_path, 'phone_gnss', provider)
 
     def test_to_PathData(self):
         """ Test that positions become ENU meters about the given origin, with metadata and identity orientations. """
