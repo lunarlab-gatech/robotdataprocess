@@ -1521,16 +1521,7 @@ class PathData(SequentialData):
             number of rows.
         """
 
-        # Convert from PathData object to PoseTrajectory3D (evo)
-        gt_traj: PoseTrajectory3D = gt_path.to_evo()
-        est_traj: PoseTrajectory3D = est_path.to_evo()
-
-        # Match timestamps
-        gt_traj, est_traj = sync.associate_trajectories(gt_traj, est_traj, max_diff)
-
-        # Generate a new est_traj that is aligned with the gt_traj
-        est_traj_align: PoseTrajectory3D = copy.deepcopy(est_traj)
-        est_traj_align.align(gt_traj, correct_scale=False, correct_only_scale=False) 
+        gt_traj, est_traj_align, _ = PathData._sync_and_align_evo(gt_path, est_path, max_diff)
 
         # Convert the aligned trajectory data back to PathData objects. Duplicate
         # timestamps are kept as-is (prune_duplicates=False) so that est_path_align
@@ -1539,6 +1530,48 @@ class PathData(SequentialData):
         est_path_align = PathData.from_evo(est_traj_align, est_path.frame_id, est_path.frame, prune_duplicates=False)
         gt_path_synced = PathData.from_evo(gt_traj, gt_path.frame_id, gt_path.frame, prune_duplicates=False)
         return est_path_align, gt_path_synced
+
+    @staticmethod
+    def compute_alignment(gt_path: PathData, est_path: PathData, max_diff: float) -> np.ndarray:
+        """
+        Computes the rigid transform (rotation + translation, no scale) that ``align`` applies to est_path, fit on
+        the poses time-synced against gt_path, so it can be applied with ``apply_transformation_left_side`` to
+        est_path or to any other trajectory in est_path's frame.
+
+        Args:
+            gt_path: Ground truth trajectory.
+            est_path: Estimated trajectory to align onto gt_path.
+            max_diff: Maximum absolute time difference allowed between associated timestamps.
+
+        Returns:
+            np.ndarray: 4x4 pose of est_path's frame in gt_path's frame.
+        """
+        _, _, T = PathData._sync_and_align_evo(gt_path, est_path, max_diff)
+        return T
+
+    @staticmethod
+    def _sync_and_align_evo(gt_path: PathData, est_path: PathData,
+                            max_diff: float) -> Tuple[PoseTrajectory3D, PoseTrajectory3D, np.ndarray]:
+        """
+        Time-syncs gt_path and est_path (via evo's associate_trajectories) and rigidly aligns the synced est
+        trajectory onto the synced gt trajectory, as evo trajectories.
+
+        Args:
+            gt_path: Ground truth trajectory.
+            est_path: Estimated trajectory to align onto gt_path.
+            max_diff: Maximum absolute time difference allowed between associated timestamps.
+
+        Returns:
+            Tuple[PoseTrajectory3D, PoseTrajectory3D, np.ndarray]: ``(gt_traj_synced, est_traj_align, T)``, where
+            T is the 4x4 transform that was applied to the synced est trajectory.
+        """
+        gt_traj, est_traj = sync.associate_trajectories(gt_path.to_evo(), est_path.to_evo(), max_diff)
+        est_traj_align: PoseTrajectory3D = copy.deepcopy(est_traj)
+        r_a, t_a, _ = est_traj_align.align(gt_traj, correct_scale=False, correct_only_scale=False)
+        T = np.eye(4)
+        T[:3, :3] = r_a
+        T[:3, 3] = t_a
+        return gt_traj, est_traj_align, T
 
     @staticmethod
     def calculate_traj_errors(gt_path_synced: PathData, est_path_align: PathData,

@@ -1109,6 +1109,58 @@ class TestPathData(unittest.TestCase):
             PathData.seperate_PathData([path1], path1, mismatched_paired)
 
     # =========================================================================
+    # ===================== align / compute_alignment =========================
+    # =========================================================================
+
+    def _make_rotated_shifted_pair(self):
+        """ Helper: est and gt paths where gt is est rotated 90 deg about z and shifted by (1, 2, 3).
+        est has one extra pose (t=9.0) with no gt match within max_diff=0.1, placed far off so that
+        including it would change the alignment.
+
+        Returns:
+            (gt, est): the ground truth and estimated paths.
+        """
+        est = PathData('robot', np.array([0.0, 1.0, 2.0, 3.0, 9.0], dtype=object),
+                       np.array([[0.0, 0.0, 0.0],
+                                 [1.0, 0.0, 0.0],
+                                 [1.0, 2.0, 0.0],
+                                 [0.0, 2.0, 1.0],
+                                 [50.0, -40.0, 30.0]], dtype=object),
+                       np.array([[0, 0, 0, 1]] * 5, dtype=object), CoordinateFrame.FLU)
+        gt = PathData('robot', np.array([0.0, 1.0, 2.0, 3.0], dtype=object),
+                      np.array([[1.0, 2.0, 3.0],
+                                [1.0, 3.0, 3.0],
+                                [-1.0, 3.0, 3.0],
+                                [-1.0, 2.0, 4.0]], dtype=object),
+                      np.array([[0, 0, 0.7071067811865476, 0.7071067811865476]] * 4, dtype=object),
+                      CoordinateFrame.FLU)
+        return gt, est
+
+    def test_compute_alignment(self):
+        """ The transform taking est onto gt is recovered from the matched poses only. """
+        gt, est = self._make_rotated_shifted_pair()
+
+        T = PathData.compute_alignment(gt, est, max_diff=0.1)
+
+        np.testing.assert_allclose(T, np.array([[0.0, -1.0, 0.0, 1.0],
+                                                [1.0,  0.0, 0.0, 2.0],
+                                                [0.0,  0.0, 1.0, 3.0],
+                                                [0.0,  0.0, 0.0, 1.0]]), atol=1e-9)
+
+    def test_align(self):
+        """ The aligned est lands on gt at the matched timestamps, and the unmatched est pose is dropped. """
+        gt, est = self._make_rotated_shifted_pair()
+
+        est_align, gt_synced = PathData.align(gt, est, max_diff=0.1)
+
+        np.testing.assert_array_equal(est_align.timestamps.astype(float), np.array([0.0, 1.0, 2.0, 3.0]))
+        np.testing.assert_array_equal(gt_synced.timestamps.astype(float), np.array([0.0, 1.0, 2.0, 3.0]))
+        np.testing.assert_allclose(est_align.positions.astype(float), np.array([[1.0, 2.0, 3.0],
+                                                                                [1.0, 3.0, 3.0],
+                                                                                [-1.0, 3.0, 3.0],
+                                                                                [-1.0, 2.0, 4.0]]), atol=1e-9)
+
+    # =========================================================================
     # === Regression: independent per-side seperate_PathData desyncs poses ====
     # =========================================================================
 

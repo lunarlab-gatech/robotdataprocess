@@ -33,11 +33,13 @@ def _load_results_ROMAN_module(name: str, path: Path) -> ModuleType:
 _airmuseum = _load_results_ROMAN_module("airmuseum_results_ROMAN", _EXAMPLES_DIR / "AirMuseum" / "results" / "results_ROMAN.py")
 _hercules = _load_results_ROMAN_module("hercules_results_ROMAN", _EXAMPLES_DIR / "Hercules" / "results" / "results_ROMAN.py")
 _kimera_multi = _load_results_ROMAN_module("kimera_multi_results_ROMAN", _EXAMPLES_DIR / "KimeraMulti" / "results" / "results_ROMAN.py")
+_techtower = _load_results_ROMAN_module("techtower_results_ROMAN", _EXAMPLES_DIR / "TechTower" / "results" / "results_ROMAN.py")
 
 _LOAD_GT_DATA_BY_DATASET_NAME: Dict[str, Callable[[str, List[str]], List[OdometryData]]] = {
     "airmuseum": _airmuseum.load_gt_data_ROMAN,
     "hercules": _hercules.load_gt_data_ROMAN,
     "kimera_multi": _kimera_multi.load_gt_data_ROMAN,
+    "techtower": _techtower.load_gt_data_ROMAN,
 }
 
 @dataclass(frozen=True)
@@ -141,6 +143,17 @@ def _make_kimera_multi_groups(mode: GroupingMode) -> List[RobotGroup]:
     ]
     return _make_groups("kimera_multi", seqs, mode)
 
+def _make_techtower_groups(mode: GroupingMode) -> List[RobotGroup]:
+    """Builds TechTower's robot group: its 2 robots aligned, which is also its single pair."""
+    robots = ("Go2", "Thunderstrike")
+    excluded_pairs = [] # All overlap
+    seqs = [
+        ("V1.0", "V1.0", robots, _techtower.make_viz_config(), excluded_pairs),
+        ("V1.1", "V1.1", robots, _techtower.make_viz_config(), excluded_pairs),
+        ("V1.3", "V1.3", robots, _techtower.make_viz_config(), excluded_pairs),
+    ]
+    return _make_groups("techtower", seqs, mode)
+
 def main():
     """
     Evaluates dataset-sequence scenarios across AirMuseum, HERCULES, and Kimera-Multi in a
@@ -155,20 +168,22 @@ def main():
 
     See :meth:`SLAMEvaluator.run_evaluation` for the outputs produced.
     """
-    mode = GroupingMode.GLOBAL
+    mode = GroupingMode.PAIRWISE_EVERY
     only_heterogeneous = False
     all_dir_name = "heterogeneous" if only_heterogeneous else "all"
 
     if mode == GroupingMode.GLOBAL or mode == GroupingMode.PAIRWISE_EVERY:
-        robot_groups = _make_airmuseum_groups(mode) + _make_hercules_groups(mode) + _make_kimera_multi_groups(mode)
+        robot_groups = (_make_airmuseum_groups(mode) + _make_hercules_groups(mode))
+                        # + _make_kimera_multi_groups(mode) + _make_techtower_groups(mode))
         output_dir = Path(all_dir_name) / mode.name.lower()
     elif mode == GroupingMode.PAIRWISE_SEQ:
-        dataset_name = "hercules"
-        dataset_seq = "V2.3.AP"
+        dataset_name = "techtower"
+        dataset_seq = "V1.3"
         group_fns_by_dataset_name: Dict[str, Callable[[GroupingMode], List[RobotGroup]]] = {
             "airmuseum": _make_airmuseum_groups,
             "hercules": _make_hercules_groups,
             "kimera_multi": _make_kimera_multi_groups,
+            "techtower": _make_techtower_groups,
         }
         robot_groups = [g for g in group_fns_by_dataset_name[dataset_name](mode) if g.dataset_seq == dataset_seq]
         output_dir = Path(all_dir_name) / mode.name.lower() / dataset_name / dataset_seq
@@ -185,8 +200,14 @@ def main():
                SLAMMethod("ROMAN_O", "ROMAN", "ROMAN_O", "#FF9500"),
                #SLAMMethod("MG_SM_40", "MeronomyGraph (HMO, Max Size 40)", "MG_SM", "#0000FF", max_size_40),
                #SLAMMethod("MG_TS_SM_40", "MeronomyGraph (Max Size 40)", "MG_TS_SM", "#008000", max_size_40),
-               #SLAMMethod("MG_SM", "MeronomyGraph (HMO)", "MG_SM", "#12C1CA"),
-               SLAMMethod("MG_TS_SM", "MeronomyMatcher (ours)", "MG_TS_SM", "#2B5EC5"),]
+               SLAMMethod("MG_SM", "MeronomyMatcher (No POA - One Stage)", "MG_SM", "#12C1CA"),
+               SLAMMethod("MG_TS_SM", "MeronomyMatcher (No POA - Two Stage)", "MG_TS_SM", "#2B5EC5"),
+               #SLAMMethod("MG_TS_POA_POST_2r_SM", "MeronomyMatcher POA Post (2r)", "MG_TS_POA_POST_2r_SM", "#7B2CBF"),
+               SLAMMethod("MG_TS_POA_POST_3r_SM", "MeronomyMatcher", "MG_TS_POA_POST_3r_SM", "#B5179E"),]
+               #SLAMMethod("MG_TS_POA_NO_CLIPPER_2r_SM", "MeronomyMatcher POA No CLIPPER (2r)",
+               #           "MG_TS_POA_NO_CLIPPER_2r_SM", "#2A9D8F"),
+               #SLAMMethod("MG_TS_POA_NO_CLIPPER_3r_SM", "MeronomyMatcher POA No CLIPPER (3r)",
+               #           "MG_TS_POA_NO_CLIPPER_3r_SM", "#06D6A0"),]
     user = getpass.getuser()
     figures_base_dir = Path('/home/' + user + '/Research/robotdataprocess/figures')
     roman_root = Path('/home/' + user + '/Research/ROMAN_DEVEL')
