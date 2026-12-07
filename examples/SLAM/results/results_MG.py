@@ -168,12 +168,12 @@ def main():
 
     See :meth:`SLAMEvaluator.run_evaluation` for the outputs produced.
     """
-    mode = GroupingMode.PAIRWISE_EVERY
+    mode = GroupingMode.GLOBAL
     only_heterogeneous = False
     all_dir_name = "heterogeneous" if only_heterogeneous else "all"
 
     if mode == GroupingMode.GLOBAL or mode == GroupingMode.PAIRWISE_EVERY:
-        robot_groups = (_make_airmuseum_groups(mode) + _make_hercules_groups(mode))
+        robot_groups = (_make_hercules_groups(mode) + _make_airmuseum_groups(mode))
                         # + _make_kimera_multi_groups(mode) + _make_techtower_groups(mode))
         output_dir = Path(all_dir_name) / mode.name.lower()
     elif mode == GroupingMode.PAIRWISE_SEQ:
@@ -200,10 +200,10 @@ def main():
                SLAMMethod("ROMAN_O", "ROMAN", "ROMAN_O", "#FF9500"),
                #SLAMMethod("MG_SM_40", "MeronomyGraph (HMO, Max Size 40)", "MG_SM", "#0000FF", max_size_40),
                #SLAMMethod("MG_TS_SM_40", "MeronomyGraph (Max Size 40)", "MG_TS_SM", "#008000", max_size_40),
-               SLAMMethod("MG_SM", "MeronomyMatcher (No POA - One Stage)", "MG_SM", "#12C1CA"),
-               SLAMMethod("MG_TS_SM", "MeronomyMatcher (No POA - Two Stage)", "MG_TS_SM", "#2B5EC5"),
+               #SLAMMethod("MG_SM", "MeronomyMatcher (No POA - One Stage)", "MG_SM", "#12C1CA"),
+               #SLAMMethod("MG_TS_SM", "MeronomyMatcher (No POA - Two Stage)", "MG_TS_SM", ""),
                #SLAMMethod("MG_TS_POA_POST_2r_SM", "MeronomyMatcher POA Post (2r)", "MG_TS_POA_POST_2r_SM", "#7B2CBF"),
-               SLAMMethod("MG_TS_POA_POST_3r_SM", "MeronomyMatcher", "MG_TS_POA_POST_3r_SM", "#B5179E"),]
+               SLAMMethod("MG_TS_POA_POST_3r_SM", "MeronomyMatcher", "MG_TS_POA_POST_3r_SM", "#2B5EC5"),]
                #SLAMMethod("MG_TS_POA_NO_CLIPPER_2r_SM", "MeronomyMatcher POA No CLIPPER (2r)",
                #           "MG_TS_POA_NO_CLIPPER_2r_SM", "#2A9D8F"),
                #SLAMMethod("MG_TS_POA_NO_CLIPPER_3r_SM", "MeronomyMatcher POA No CLIPPER (3r)",
