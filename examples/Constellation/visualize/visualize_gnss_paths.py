@@ -1,9 +1,8 @@
-import matplotlib.pyplot as plt
 import numpy as np
 from pathlib import Path
 from robotdataprocess.data_types.PathData import PathData
 from robotdataprocess.utils.conversion_utils import dec_arr_to_float_arr
-from robotdataprocess.utils.visualization_utils import add_satellite_attribution, download_satellite_image
+from robotdataprocess.utils.visualization_utils import download_satellite_image
 import sys
 import tempfile
 
@@ -22,13 +21,10 @@ def main():
     with tempfile.TemporaryDirectory() as tmp_dir:
         image_path = Path(tmp_dir) / 'satellite.png'
         x_edge_m, center_m = download_satellite_image(all_lat_lon, origin[:2], 20.0, image_path)
-        _, ax = plt.subplots()
         PathData.visualize_2D([dog_path, drone_path], [False, False], ['#1f77b4', '#ff7f0e'], ['Dog', 'Drone'],
                               line_width=2.0, background_image_path=str(image_path), background_image_x_edge=x_edge_m,
-                              background_image_extent_offsets=center_m, ax=ax, label_suffixes=False,
-                              exact_est_colors=True)
-        add_satellite_attribution(ax, 6)
-        plt.show()
+                              background_image_extent_offsets=center_m, label_suffixes=False,
+                              exact_est_colors=True, background_image_attribution_fontsize=6)
 
     dog_path.visualize_3D([drone_path], ['Dog', 'Drone'])
 

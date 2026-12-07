@@ -1,63 +1,18 @@
 import copy
 import getpass
-import matplotlib.pyplot as plt
-from matplotlib.patches import Patch
 import numpy as np
 import sys
 from pathlib import Path
 from PIL import Image
-from robotdataprocess.data_types.OdometryData import OdometryData
 from robotdataprocess.data_types.PathData import PathData
 from robotdataprocess.data_types.SLAMData import SLAMData
 from robotdataprocess.utils.conversion_utils import dec_arr_to_float_arr
-from robotdataprocess.utils.visualization_utils import add_satellite_attribution, download_satellite_image
+from robotdataprocess.utils.visualization_utils import download_satellite_image
 import tempfile
-from typing import List, Tuple
 
 sys.path.insert(0, str(Path('/home') / getpass.getuser() / 'Research' / 'ROMAN_DEVEL'))
 sys.path.insert(0, str(Path(__file__).parent))
 from results_ROMAN import gnss_to_gt_data_ROMAN, load_gnss_ROMAN
-
-def plot_on_satellite(est_data_lst: List[OdometryData], robot_labels: List[str], robot_colors: List[str],
-                      image_path: Path, x_edge_m: float, center_m: Tuple[float, float], save_path: Path,
-                      clean_style: bool) -> None:
-    """
-    Plots every robot's estimate over the satellite image, with the legend in est_data_lst order. ``clean_style``
-    matches SLAMEvaluator's all_methods_clean figures: LaTeX text (Type 1 fonts only), no axes, a scale bar, and a
-    frameless one-row legend of color patches above the plot.
-
-    Args:
-        est_data_lst (List[OdometryData]): Each robot's estimate, already in the ENU frame.
-        robot_labels (List[str]): Each robot's legend label, in est_data_lst order.
-        robot_colors (List[str]): Each robot's hex color, in est_data_lst order.
-        image_path (Path): The satellite PNG from download_satellite_image.
-        x_edge_m (float): The image's half-width (m), from download_satellite_image.
-        center_m (Tuple[float, float]): The image's center (east, north) in meters, from download_satellite_image.
-        save_path (Path): Where the figure is saved as a PDF.
-        clean_style (bool): If true, draw in the all_methods_clean style instead of the default.
-    """
-    rc_overrides = {}
-    if clean_style:
-        rc_overrides = {"text.usetex": True, "font.family": "sans-serif",
-                        "text.latex.preamble": r"\usepackage{helvet}\renewcommand{\familydefault}{\sfdefault}"}
-    with plt.rc_context(rc_overrides):
-        fig, ax = plt.subplots(figsize=(9, 6) if clean_style else None)
-        PathData.visualize_2D(est_data_lst, [False] * len(est_data_lst), robot_colors, robot_labels,
-                              line_width=2.0, background_image_path=str(image_path), background_image_x_edge=x_edge_m,
-                              background_image_extent_offsets=center_m, ax=ax, label_suffixes=False,
-                              exact_est_colors=True, no_background=clean_style, no_border=clean_style,
-                              google_maps_scale_bar=clean_style, google_maps_scale_bar_loc="top-right",
-                              legend=not clean_style)
-        if clean_style:
-            # Trim 15% off the top and bottom, as the rotated trajectories leave them empty; the scale bar's length
-            # depends only on the x range, so it stays correct
-            y_min, y_max = ax.get_ylim()
-            ax.set_ylim(y_min + 0.15 * (y_max - y_min), y_max - 0.15 * (y_max - y_min))
-            ax.legend([Patch(facecolor=color, edgecolor="none") for color in robot_colors], robot_labels,
-                      loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=len(robot_labels), frameon=False,
-                      fontsize=13)
-        add_satellite_attribution(ax, 12 if clean_style else 6)
-        fig.savefig(str(save_path), format="pdf", bbox_inches="tight", pad_inches=0)
 
 def main():
     robot_names = ["Go2", "Thunderstrike"]
@@ -108,8 +63,11 @@ def main():
         # The wide margin keeps the rotated image covering the clean figure's view, which is fit to the trajectories
         x_edge_m, center_m = download_satellite_image(lat_lon, origin[:2], 60.0, image_path)
         plot_est_data_lst = [est_data_lst_start[robot_names.index(rn)] for rn in plot_robot_names]
-        plot_on_satellite(plot_est_data_lst, robot_labels, robot_colors, image_path, x_edge_m, center_m,
-                          figures_dir / f'traj_drone_start_anchored_{method}.pdf', clean_style=False)
+        PathData.visualize_2D(plot_est_data_lst, [False, False], robot_colors, robot_labels,
+                              save_path=str(figures_dir / f'traj_drone_start_anchored_{method}.pdf'), line_width=2.0,
+                              background_image_path=str(image_path), background_image_x_edge=x_edge_m,
+                              background_image_extent_offsets=center_m, label_suffixes=False, exact_est_colors=True,
+                              background_image_attribution_fontsize=6)
 
         # Turn the clean figure's image and trajectories together about the image center; PIL's positive angle and
         # a positive ENU yaw are both counter-clockwise
@@ -123,9 +81,15 @@ def main():
         rotated_est_data_lst = copy.deepcopy(plot_est_data_lst)
         for est_data in rotated_est_data_lst:
             est_data.apply_transformation_left_side(T_rotate)
-        plot_on_satellite(rotated_est_data_lst, robot_labels, robot_colors, rotated_image_path, x_edge_m, center_m,
-                          figures_dir / f'traj_drone_start_anchored_{method}_clean.pdf', clean_style=True)
-        plt.show()
+        # Trim 15% off the top and bottom, as the rotated trajectories leave them empty
+        PathData.visualize_2D(rotated_est_data_lst, [False, False], robot_colors, robot_labels,
+                              save_path=str(figures_dir / f'traj_drone_start_anchored_{method}_clean.pdf'),
+                              no_background=True, line_width=2.0, no_border=True,
+                              google_maps_scale_bar=True, google_maps_scale_bar_loc="top-right",
+                              background_image_path=str(rotated_image_path), background_image_x_edge=x_edge_m,
+                              background_image_extent_offsets=center_m, label_suffixes=False, exact_est_colors=True,
+                              background_image_attribution_fontsize=12, only_type1_fonts=True, figsize=(9.0, 6.0),
+                              ylim_crop_fraction=0.15, legend_patches_above=True)
 
 if __name__ == "__main__":
     main()

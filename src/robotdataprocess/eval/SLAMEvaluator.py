@@ -6,7 +6,6 @@ import matplotlib
 import matplotlib.gridspec as gridspec
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_pdf import PdfPages
-from matplotlib.patches import Patch
 from multiprocessing import Pool
 import numpy as np
 from operator import attrgetter
@@ -22,7 +21,6 @@ from robotdataprocess.utils.conversion_utils import dec_arr_to_float_arr
 from robotdataprocess.utils.latex_utils import escape_latex
 from robotdataprocess.utils.math_utils import max_pairwise_distance
 import seaborn as sns
-import shutil
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 class FigureOutputLevel(Enum):
@@ -701,52 +699,18 @@ class SLAMEvaluator:
             colorList.append("#000000")
             nameList.append("GT")
 
-        # Clean style typesets text with LaTeX so the PDF embeds only Type 1 fonts (matplotlib embeds Type 3 by default)
-        rc_overrides: Dict[str, Any] = {}
-        if clean_style:
-            if shutil.which("latex") is None:
-                raise RuntimeError("Clean-style figures typeset text with LaTeX to embed only Type 1 fonts, but no "
-                                   "'latex' executable was found; install a TeX distribution (see the installation docs).")
-            rc_overrides = {"text.usetex": True, "font.family": "sans-serif",
-                            "text.latex.preamble": r"\usepackage{helvet}\renewcommand{\familydefault}{\sfdefault}"}
-
-        # usetex is read when each text object is created, so the context covers the whole figure
-        with plt.rc_context(rc_overrides):
-            fig, ax = plt.subplots(1, 1, figsize=(9, 6) if clean_style else None)
-            PathData.visualize_2D(dataList, isGTList, colorList, nameList, no_background=True,
-                            line_width=2.0 if clean_style else 1.0, show_grid=not clean_style,
-                            no_border=clean_style, google_maps_scale_bar=clean_style, google_maps_scale_bar_loc="top-right",
-                            legend=False, label_suffixes=False, ax=ax,
-                            gt_linestyle="dotted" if clean_style else (0, (4, 1.65)), exact_est_colors=clean_style,
-                            background_image_path=viz_config.image_path, background_image_x_edge=viz_config.image_x_edge,
-                            background_image_extent_offsets=viz_config.image_extent_offsets,
-                            yaw_rotation_deg=viz_config.yaw_rotation_deg)
-
-            # Keep one legend entry per method (plus GT) instead of one per robot line
-            handles, labels = ax.get_legend_handles_labels()
-            unique_handles: List[Any] = []
-            unique_labels: List[str] = []
-            for handle, label_text in zip(handles, labels):
-                if label_text not in unique_labels:
-                    unique_handles.append(handle)
-                    unique_labels.append(label_text)
-
-            # Clean style swaps each method's line for a patch in its drawn color, in two frameless rows above the plot
-            if clean_style:
-                unique_handles = [handle if label_text == "GT" else Patch(facecolor=handle.get_color(), edgecolor="none")
-                                  for handle, label_text in zip(unique_handles, unique_labels)]
-
-                # Legends fill column by column, so reorder entries to fill the two rows in order instead
-                ncol: int = math.ceil(len(unique_labels) / 2)
-                order: List[int] = [row * ncol + col for col in range(ncol) for row in range(2) if row * ncol + col < len(unique_labels)]
-                ax.legend([unique_handles[i] for i in order], [unique_labels[i] for i in order], loc="lower center",
-                          bbox_to_anchor=(0.5, 1.0), ncol=ncol, frameon=False, fontsize=13)
-            else:
-                ax.legend(unique_handles, unique_labels)
-
-            save_dir.mkdir(parents=True, exist_ok=True)
-            fig.savefig(str(save_dir / f'traj_{SLAMEvaluator.label_to_filename(label)}.pdf'), format="pdf", bbox_inches="tight", pad_inches=0)
-            plt.close(fig)
+        # Clean style embeds only Type 1 fonts and draws a two-row legend of method patches (plus GT) above the plot
+        save_dir.mkdir(parents=True, exist_ok=True)
+        PathData.visualize_2D(dataList, isGTList, colorList, nameList,
+                        save_path=str(save_dir / f'traj_{SLAMEvaluator.label_to_filename(label)}.pdf'),
+                        no_background=True, line_width=2.0 if clean_style else 1.0, show_grid=not clean_style,
+                        no_border=clean_style, google_maps_scale_bar=clean_style, google_maps_scale_bar_loc="top-right",
+                        label_suffixes=False, gt_linestyle="dotted" if clean_style else (0, (4, 1.65)),
+                        exact_est_colors=clean_style, background_image_path=viz_config.image_path,
+                        background_image_x_edge=viz_config.image_x_edge,
+                        background_image_extent_offsets=viz_config.image_extent_offsets,
+                        yaw_rotation_deg=viz_config.yaw_rotation_deg, only_type1_fonts=clean_style,
+                        figsize=(9, 6) if clean_style else None, legend_patches_above=clean_style, legend_rows=2)
 
     @staticmethod
     def _save_timing_table(run_names: List[str], cols: List[str],

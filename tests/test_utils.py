@@ -1,7 +1,15 @@
 import os
+from pathlib import Path
 from pyproj.exceptions import ProjError
+from typing import List
 import unittest
 import urllib.request
+
+def pdf_font_types(pdf_path: Path) -> List[str]:
+    """Font type (e.g. ``Type1``, ``Type3``, ``TrueType``) of every font embedded in a PDF's first page."""
+    import fitz  # Imported here: as the module's first import it loads an old libstdc++ that breaks later imports
+    with fitz.open(str(pdf_path)) as doc:
+        return [font[2] for font in doc[0].get_fonts(full=True)]
 
 def skip_if_proj_grid_offline(test_case: unittest.TestCase, error: ProjError) -> None:
     """ Skips ``test_case`` if ``error`` means a PROJ grid (e.g. EGM2008) is uncached and the network is unavailable. """

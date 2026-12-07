@@ -16,6 +16,7 @@ from robotdataprocess.eval.SLAMMethod import SLAMMethod
 from scipy.spatial.transform import Rotation as R
 import shutil
 import tempfile
+from test_utils import pdf_font_types
 from typing import List, Optional
 import unittest
 import unittest.mock
@@ -361,6 +362,7 @@ class TestSaveAllMethodsTrajFigure(unittest.TestCase):
         # Frameless legend above the plot, filled row by row over two rows
         legend = ax.get_legend()
         self.assertFalse(legend.get_frame_on())
+        self.assertEqual([t.get_fontsize() for t in legend.get_texts()], [13, 13, 13])
         fig.canvas.draw()
         rows: dict = {}
         for text in legend.get_texts():
@@ -380,13 +382,6 @@ class TestSaveAllMethodsTrajFigure(unittest.TestCase):
         self.assertNotIsInstance(handles["GT"], Patch)
         self.assertEqual(handles["GT"]._unscaled_dash_pattern, dotted)
 
-    @staticmethod
-    def _pdf_font_types(pdf_path: Path) -> List[str]:
-        """Font type (e.g. ``Type1``, ``Type3``, ``TrueType``) of every font embedded in a PDF's first page."""
-        import fitz  # Imported here: as the module's first import it loads an old libstdc++ that breaks later imports
-        with fitz.open(str(pdf_path)) as doc:
-            return [font[2] for font in doc[0].get_fonts(full=True)]
-
     def _save_one_run(self, save_dir: Path, clean_style: bool, run_names: Optional[List[str]] = None,
                       run_display_names: Optional[dict] = None):
         """Save a figure of one or more runs (one robot each) and return its axes."""
@@ -400,14 +395,14 @@ class TestSaveAllMethodsTrajFigure(unittest.TestCase):
     def test_clean_style_embeds_only_type1_fonts(self):
         # Papers (e.g. RSS) accept only Type 1 fonts; matplotlib's default embeds Type 3
         self._save_one_run(self.tmp_dir, clean_style=True)
-        font_types = self._pdf_font_types(self.tmp_dir / "traj_G_RA-RB.pdf")
+        font_types = pdf_font_types(self.tmp_dir / "traj_G_RA-RB.pdf")
         self.assertGreater(len(font_types), 0, "Expected the legend and scale bar text to embed fonts")
         self.assertTrue(all(t == "Type1" for t in font_types), f"Non-Type-1 fonts embedded: {font_types}")
 
     def test_default_style_does_not_embed_type1_fonts(self):
         # Type 1 fonts are only enabled for clean style; the default figure keeps matplotlib's fonts
         self._save_one_run(self.tmp_dir, clean_style=False)
-        font_types = self._pdf_font_types(self.tmp_dir / "traj_G_RA-RB.pdf")
+        font_types = pdf_font_types(self.tmp_dir / "traj_G_RA-RB.pdf")
         self.assertGreater(len(font_types), 0, "Expected the legend and tick labels to embed fonts")
         self.assertFalse(any(t == "Type1" for t in font_types), f"Type 1 fonts embedded in default style: {font_types}")
 
@@ -446,7 +441,7 @@ class TestSaveAllMethodsTrajFigure(unittest.TestCase):
 
     def test_clean_style_raises_without_latex(self):
         # Without LaTeX, clean style must fail loudly instead of silently embedding non-Type-1 fonts
-        with unittest.mock.patch('robotdataprocess.eval.SLAMEvaluator.shutil.which', return_value=None):
+        with unittest.mock.patch('shutil.which', return_value=None):
             with self.assertRaisesRegex(RuntimeError, "LaTeX"):
                 self._save_one_run(self.tmp_dir / 'clean', clean_style=True)
             self.assertFalse((self.tmp_dir / 'clean' / "traj_G_RA-RB.pdf").exists())
