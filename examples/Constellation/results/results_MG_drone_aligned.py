@@ -10,14 +10,13 @@ from robotdataprocess.data_types.OdometryData import OdometryData
 from robotdataprocess.data_types.PathData import PathData
 from robotdataprocess.data_types.SLAMData import SLAMData
 from robotdataprocess.utils.conversion_utils import dec_arr_to_float_arr
-from robotdataprocess.utils.visualization_utils import download_satellite_image
+from robotdataprocess.utils.visualization_utils import add_satellite_attribution, download_satellite_image
 import tempfile
 from typing import List, Tuple
 
 sys.path.insert(0, str(Path('/home') / getpass.getuser() / 'Research' / 'ROMAN_DEVEL'))
 sys.path.insert(0, str(Path(__file__).parent))
-from MeronomyGraph.data_loading.constellation import ConstellationDataLoaderSLAM
-from results_ROMAN import load_gt_data_ROMAN
+from results_ROMAN import gnss_to_gt_data_ROMAN, load_gnss_ROMAN
 
 def plot_on_satellite(est_data_lst: List[OdometryData], robot_labels: List[str], robot_colors: List[str],
                       image_path: Path, x_edge_m: float, center_m: Tuple[float, float], save_path: Path,
@@ -57,9 +56,7 @@ def plot_on_satellite(est_data_lst: List[OdometryData], robot_labels: List[str],
             ax.legend([Patch(facecolor=color, edgecolor="none") for color in robot_colors], robot_labels,
                       loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=len(robot_labels), frameon=False,
                       fontsize=13)
-        ax.text(0.01, 0.01, "Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community",
-                transform=ax.transAxes, fontsize=12 if clean_style else 6, color='white',
-                bbox={'facecolor': 'black', 'alpha': 0.5, 'edgecolor': 'none', 'pad': 1})
+        add_satellite_attribution(ax, 12 if clean_style else 6)
         fig.savefig(str(save_path), format="pdf", bbox_inches="tight", pad_inches=0)
 
 def main():
@@ -72,7 +69,6 @@ def main():
     method = "MG_TS_POA_POST_3r_SM"
     user = getpass.getuser()
     roman_root = Path('/home') / user / 'Research' / 'ROMAN_DEVEL'
-    dataset_path = str(Path('/media') / user / 'T73' / 'Constellation_Dataset' / dataset_version)
     critical_invocation_params = {"use_lidar": False, "use_gt_odom": False}
     figures_dir = (Path('/home') / user / 'Research' / 'robotdataprocess' / 'figures'
                    / ('constellation_' + dataset_version))
@@ -81,7 +77,8 @@ def main():
     system_params = SLAMData.load_system_params(roman_root, "constellation", dataset_version, method)
     est_data_lst = SLAMData.load_est_data(roman_root, system_params, robot_names, critical_invocation_params)
     drone_est = est_data_lst[robot_names.index(drone_name)]
-    drone_gt = load_gt_data_ROMAN(dataset_version, [drone_name])[0]
+    gnss_list, origin = load_gnss_ROMAN(dataset_version, robot_names)
+    drone_gt = gnss_to_gt_data_ROMAN([gnss_list[robot_names.index(drone_name)]], origin)[0]
 
     # GNSS has no orientation, so only ATE is meaningful (rotation errors and RTE need GT orientations)
     drone_est_align, drone_gt_synced = PathData.align(drone_gt, drone_est, max_diff=0.1)
@@ -105,15 +102,11 @@ def main():
     start_metrics_dictionary = PathData.calculate_traj_errors(drone_gt_synced, drone_est_align)
     print("Robot: ", drone_name, "RMS ATE (Start-Anchored): ", start_metrics_dictionary.APE.translation_part.rmse)
 
-    lat_lon = np.concatenate([
-        dec_arr_to_float_arr(ConstellationDataLoaderSLAM._load_gnss(dataset_path, rn).lat_lon_alt[:, :2])
-        for rn in robot_names])
+    lat_lon = np.concatenate([dec_arr_to_float_arr(gnss.lat_lon_alt[:, :2]) for gnss in gnss_list])
     with tempfile.TemporaryDirectory() as tmp_dir:
         image_path = Path(tmp_dir) / 'satellite.png'
         # The wide margin keeps the rotated image covering the clean figure's view, which is fit to the trajectories
-        x_edge_m, center_m = download_satellite_image(lat_lon,
-                                                      ConstellationDataLoaderSLAM._enu_origin(dataset_path)[:2],
-                                                      60.0, image_path)
+        x_edge_m, center_m = download_satellite_image(lat_lon, origin[:2], 60.0, image_path)
         plot_est_data_lst = [est_data_lst_start[robot_names.index(rn)] for rn in plot_robot_names]
         plot_on_satellite(plot_est_data_lst, robot_labels, robot_colors, image_path, x_edge_m, center_m,
                           figures_dir / f'traj_drone_start_anchored_{method}.pdf', clean_style=False)

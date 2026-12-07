@@ -120,8 +120,8 @@ def download_satellite_image(lat_lon: np.ndarray, origin_lat_lon: np.ndarray, ma
                              image_path: Path) -> Tuple[float, Tuple[float, float]]:
     """
     Downloads Esri World Imagery covering ``lat_lon`` plus a margin, as a north-up PNG with square pixels, and
-    returns where it lies in the ENU frame centered at ``origin_lat_lon``. Figures using it must credit "Source:
-    Esri, Vantor, Earthstar Geographics, and the GIS User Community".
+    returns where it lies in the ENU frame centered at ``origin_lat_lon``. Figures using it must credit Esri, which
+    ``add_satellite_attribution`` does.
 
     Args:
         lat_lon (np.ndarray): (N, 2) latitude and longitude (deg) of the points the image must cover.
@@ -161,4 +161,17 @@ def download_satellite_image(lat_lon: np.ndarray, origin_lat_lon: np.ndarray, ma
     center_m: Tuple[float, float] = (((extent['xmin'] + extent['xmax']) / 2 - x0) * meters_per_mercator,
                                      ((extent['ymin'] + extent['ymax']) / 2 - y0) * meters_per_mercator)
     return x_edge_m, center_m
+
+def add_satellite_attribution(ax: plt.Axes, fontsize: float) -> None:
+    """
+    Credits Esri for imagery from ``download_satellite_image``, in white on a translucent black box in the axes'
+    bottom-left corner.
+
+    Args:
+        ax (plt.Axes): The axes showing the imagery.
+        fontsize (float): Font size of the credit, in points.
+    """
+    ax.text(0.01, 0.01, "Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community",
+            transform=ax.transAxes, fontsize=fontsize, color='white',
+            bbox={'facecolor': 'black', 'alpha': 0.5, 'edgecolor': 'none', 'pad': 1})
 

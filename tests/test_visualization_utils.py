@@ -165,5 +165,28 @@ class TestDownloadSatelliteImage(unittest.TestCase):
         self.assertAlmostEqual(x_edge, 10.0)
         np.testing.assert_allclose(center, (0.0, 20.0), rtol=0, atol=1e-3)
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
+class TestAddSatelliteAttribution(unittest.TestCase):
+
+    def test_credit_text_and_style(self):
+        """ Test that one credit is drawn in the bottom-left axes corner, white on a translucent black box. """
+        for fontsize in [6, 12]:
+            with self.subTest(fontsize=fontsize):
+                fig, ax = plt.subplots()
+                visualization_utils.add_satellite_attribution(ax, fontsize)
+
+                self.assertEqual(len(ax.texts), 1)
+                text = ax.texts[0]
+                self.assertEqual(text.get_text(),
+                                 "Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community")
+                self.assertEqual(text.get_position(), (0.01, 0.01))
+                self.assertIs(text.get_transform(), ax.transAxes)
+                self.assertEqual(text.get_fontsize(), fontsize)
+                self.assertEqual(text.get_color(), 'white')
+                box = text.get_bbox_patch()
+                self.assertEqual(box.get_facecolor(), (0.0, 0.0, 0.0, 0.5))
+                self.assertEqual(box.get_edgecolor()[3], 0.0)
+                plt.close(fig)
+
 if __name__ == '__main__':
     unittest.main()
