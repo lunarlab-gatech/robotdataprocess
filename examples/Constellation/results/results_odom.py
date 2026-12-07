@@ -40,7 +40,7 @@ def main():
     dataset_version = "V1.3"
     dataset_path = str(Path('/media') / getpass.getuser() / 'T73' / 'Constellation_Dataset' / dataset_version)
     gnss_list, origin = load_gnss_ROMAN(dataset_version, robot_names)
-    gt_data_list = gnss_to_gt_data_ROMAN(gnss_list, origin)
+    gt_data_list: list[OdometryData] = gnss_to_gt_data_ROMAN(gnss_list, origin)
 
     for robot_name, gnss, gt_data in zip(robot_names, gnss_list, gt_data_list):
         print("\n=== Processing results for robot:", robot_name)

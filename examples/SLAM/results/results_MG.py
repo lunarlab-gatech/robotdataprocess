@@ -198,16 +198,10 @@ def main():
     methods = [SLAMMethod("SLIDEMATCH", "SlideMatch", "SLIDEMATCH", "#621D13"),
                SLAMMethod("SLIDEGRAPH", "SlideGraph", "SLIDEGRAPH", "#D53C34"),
                SLAMMethod("ROMAN_O", "ROMAN", "ROMAN_O", "#FF9500"),
-               #SLAMMethod("MG_SM_40", "MeronomyGraph (HMO, Max Size 40)", "MG_SM", "#0000FF", max_size_40),
-               #SLAMMethod("MG_TS_SM_40", "MeronomyGraph (Max Size 40)", "MG_TS_SM", "#008000", max_size_40),
                #SLAMMethod("MG_SM", "MeronomyMatcher (No POA - One Stage)", "MG_SM", "#12C1CA"),
                #SLAMMethod("MG_TS_SM", "MeronomyMatcher (No POA - Two Stage)", "MG_TS_SM", ""),
-               #SLAMMethod("MG_TS_POA_POST_2r_SM", "MeronomyMatcher POA Post (2r)", "MG_TS_POA_POST_2r_SM", "#7B2CBF"),
                SLAMMethod("MG_TS_POA_POST_3r_SM", "MeronomyMatcher", "MG_TS_POA_POST_3r_SM", "#2B5EC5"),]
-               #SLAMMethod("MG_TS_POA_NO_CLIPPER_2r_SM", "MeronomyMatcher POA No CLIPPER (2r)",
-               #           "MG_TS_POA_NO_CLIPPER_2r_SM", "#2A9D8F"),
-               #SLAMMethod("MG_TS_POA_NO_CLIPPER_3r_SM", "MeronomyMatcher POA No CLIPPER (3r)",
-               #           "MG_TS_POA_NO_CLIPPER_3r_SM", "#06D6A0"),]
+
     user = getpass.getuser()
     figures_base_dir = Path('/home/' + user + '/Research/robotdataprocess/figures')
     roman_root = Path('/home/' + user + '/Research/ROMAN_DEVEL')

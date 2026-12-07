@@ -15,20 +15,27 @@ sys.path.insert(0, str(Path(__file__).parent))
 from results_ROMAN import gnss_to_gt_data_ROMAN, load_gnss_ROMAN
 
 def main():
+
+    # Robot parameters
     robot_names = ["Go2", "Thunderstrike"]
     plot_robot_names = ["Thunderstrike", "Go2"]
     robot_labels = ["Quadrotor", "Unitree Go2"]
     robot_colors = ["#D53C34", "#2B5EC5"]
     drone_name = "Thunderstrike"
+
+    # Dataset and method parameters
     dataset_version = "V1.3"
     method = "MG_TS_POA_POST_3r_SM"
+    critical_invocation_params = {"use_lidar": False, "use_gt_odom": False}
+
+    # Directories
     user = getpass.getuser()
     roman_root = Path('/home') / user / 'Research' / 'ROMAN_DEVEL'
-    critical_invocation_params = {"use_lidar": False, "use_gt_odom": False}
     figures_dir = (Path('/home') / user / 'Research' / 'robotdataprocess' / 'figures'
                    / ('constellation_' + dataset_version))
     figures_dir.mkdir(parents=True, exist_ok=True)
 
+    # Data loading
     system_params = SLAMData.load_system_params(roman_root, "constellation", dataset_version, method)
     est_data_lst = SLAMData.load_est_data(roman_root, system_params, robot_names, critical_invocation_params)
     drone_est = est_data_lst[robot_names.index(drone_name)]
@@ -81,6 +88,7 @@ def main():
         rotated_est_data_lst = copy.deepcopy(plot_est_data_lst)
         for est_data in rotated_est_data_lst:
             est_data.apply_transformation_left_side(T_rotate)
+            
         # Trim 15% off the top and bottom, as the rotated trajectories leave them empty
         PathData.visualize_2D(rotated_est_data_lst, [False, False], robot_colors, robot_labels,
                               save_path=str(figures_dir / f'traj_drone_start_anchored_{method}_clean.pdf'),
