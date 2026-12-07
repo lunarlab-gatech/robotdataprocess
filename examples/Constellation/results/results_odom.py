@@ -11,40 +11,40 @@ import tempfile
 from typing import Tuple
 
 sys.path.insert(0, str(Path('/home') / getpass.getuser() / 'Research' / 'ROMAN_DEVEL'))
-from MeronomyGraph.data_loading.techtower import TechTowerDataLoaderSLAM
+from MeronomyGraph.data_loading.constellation import ConstellationDataLoaderSLAM
 
 def load_odom_and_gt(dataset_path: str, robot_name: str) -> Tuple[OdometryData, OdometryData, OdometryData, GNSSData]:
     """
-    Loads a robot's onboard odometry, as MeronomyGraph's TechTower dataloader reads it (z-up, cropped to the GNSS
+    Loads a robot's onboard odometry, as MeronomyGraph's Constellation dataloader reads it (z-up, cropped to the GNSS
     track), moved from the odometry child frame to the GPS antenna, along with its GNSS ground truth in the
     dataloader's shared ENU frame. Also returns the odometry as recorded in the bag (no z-up correction or antenna
     offset), cropped to the same span, and the raw GNSS track.
 
     Args:
-        dataset_path (str): Root directory for one dataset version, e.g. ".../TechTower_Dataset/V1.2".
+        dataset_path (str): Root directory for one dataset version, e.g. ".../Constellation_Dataset/V1.2".
         robot_name (str): Robot name, e.g. "Go2".
     Returns:
         Tuple[OdometryData, OdometryData, OdometryData, GNSSData]: ``(recorded_data, est_data, gt_data, gnss)``.
     """
-    _, _, _, est_data = TechTowerDataLoaderSLAM.load_sensor_streams(dataset_path, robot_name, False, False,
-                                                                    skip_images=True)
-    calibration = TechTowerDataLoaderSLAM.get_calibration(dataset_path, robot_name)
+    _, _, _, est_data = ConstellationDataLoaderSLAM.load_sensor_streams(dataset_path, robot_name, False, False,
+                                                                        skip_images=True)
+    calibration = ConstellationDataLoaderSLAM.get_calibration(dataset_path, robot_name)
     est_data.apply_transformation_right_side(calibration.T_O_to_OPT @ calibration.T_OPT_to_GTF)
 
     recorded_data = OdometryData.from_ros2_bag(Path(dataset_path) / 'data' / robot_name, '/' + robot_name + '/odom',
                                                CoordinateFrame.FLU)
     recorded_data.crop_data(est_data.timestamps[0], est_data.timestamps[-1])
 
-    gnss = TechTowerDataLoaderSLAM._load_gnss(dataset_path, robot_name)
-    gt_path = gnss.to_PathData('enu', TechTowerDataLoaderSLAM._enu_origin(dataset_path))
+    gnss = ConstellationDataLoaderSLAM._load_gnss(dataset_path, robot_name)
+    gt_path = gnss.to_PathData('enu', ConstellationDataLoaderSLAM._enu_origin(dataset_path))
     gt_data = gt_path.to_OdometryData('enu', robot_name + '/gps')
     return recorded_data, est_data, gt_data, gnss
 
 def main():
     robot_names = ["Go2", "Thunderstrike"]
     dataset_version = "V1.3"
-    dataset_path = str(Path('/media') / getpass.getuser() / 'T73' / 'TechTower_Dataset' / dataset_version)
-    origin = TechTowerDataLoaderSLAM._enu_origin(dataset_path)
+    dataset_path = str(Path('/media') / getpass.getuser() / 'T73' / 'Constellation_Dataset' / dataset_version)
+    origin = ConstellationDataLoaderSLAM._enu_origin(dataset_path)
 
     for robot_name in robot_names:
         print("\n=== Processing results for robot:", robot_name)

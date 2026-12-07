@@ -10,12 +10,12 @@ import tempfile
 
 def main():
     """
-    Loads the dog and drone GNSS tracks (recorded with Open GPX Tracker for iOS) from the TechTower dataset,
+    Loads the dog and drone GNSS tracks (recorded with Open GPX Tracker for iOS) from the Constellation dataset,
     converts both to PathData in one shared ENU frame centered at the drone's first fix, and plots them in 2D over
     Esri satellite imagery and in 3D.
     """
     user = getpass.getuser()
-    data_dir = Path('/media') / user / 'T73' / 'TechTower_Dataset' / 'V1.0' / 'data'
+    data_dir = Path('/media') / user / 'T73' / 'Constellation_Dataset' / 'V1.0' / 'data'
 
     dog = GNSSData.from_gpx(data_dir / 'Go2.gpx', 'dog_gnss', GNSSData.AltitudeReference.GEOID_EGM2008)
     drone = GNSSData.from_gpx(data_dir / 'Thunderstrike.gpx', 'drone_gnss', GNSSData.AltitudeReference.GEOID_EGM2008)

@@ -33,13 +33,13 @@ def _load_results_ROMAN_module(name: str, path: Path) -> ModuleType:
 _airmuseum = _load_results_ROMAN_module("airmuseum_results_ROMAN", _EXAMPLES_DIR / "AirMuseum" / "results" / "results_ROMAN.py")
 _hercules = _load_results_ROMAN_module("hercules_results_ROMAN", _EXAMPLES_DIR / "Hercules" / "results" / "results_ROMAN.py")
 _kimera_multi = _load_results_ROMAN_module("kimera_multi_results_ROMAN", _EXAMPLES_DIR / "KimeraMulti" / "results" / "results_ROMAN.py")
-_techtower = _load_results_ROMAN_module("techtower_results_ROMAN", _EXAMPLES_DIR / "TechTower" / "results" / "results_ROMAN.py")
+_constellation = _load_results_ROMAN_module("constellation_results_ROMAN", _EXAMPLES_DIR / "Constellation" / "results" / "results_ROMAN.py")
 
 _LOAD_GT_DATA_BY_DATASET_NAME: Dict[str, Callable[[str, List[str]], List[OdometryData]]] = {
     "airmuseum": _airmuseum.load_gt_data_ROMAN,
     "hercules": _hercules.load_gt_data_ROMAN,
     "kimera_multi": _kimera_multi.load_gt_data_ROMAN,
-    "techtower": _techtower.load_gt_data_ROMAN,
+    "constellation": _constellation.load_gt_data_ROMAN,
 }
 
 @dataclass(frozen=True)
@@ -143,16 +143,16 @@ def _make_kimera_multi_groups(mode: GroupingMode) -> List[RobotGroup]:
     ]
     return _make_groups("kimera_multi", seqs, mode)
 
-def _make_techtower_groups(mode: GroupingMode) -> List[RobotGroup]:
-    """Builds TechTower's robot group: its 2 robots aligned, which is also its single pair."""
+def _make_constellation_groups(mode: GroupingMode) -> List[RobotGroup]:
+    """Builds Constellation's robot group: its 2 robots aligned, which is also its single pair."""
     robots = ("Go2", "Thunderstrike")
     excluded_pairs = [] # All overlap
     seqs = [
-        ("V1.0", "V1.0", robots, _techtower.make_viz_config(), excluded_pairs),
-        ("V1.1", "V1.1", robots, _techtower.make_viz_config(), excluded_pairs),
-        ("V1.3", "V1.3", robots, _techtower.make_viz_config(), excluded_pairs),
+        ("V1.0", "V1.0", robots, _constellation.make_viz_config(), excluded_pairs),
+        ("V1.1", "V1.1", robots, _constellation.make_viz_config(), excluded_pairs),
+        ("V1.3", "V1.3", robots, _constellation.make_viz_config(), excluded_pairs),
     ]
-    return _make_groups("techtower", seqs, mode)
+    return _make_groups("constellation", seqs, mode)
 
 def main():
     """
@@ -174,16 +174,16 @@ def main():
 
     if mode == GroupingMode.GLOBAL or mode == GroupingMode.PAIRWISE_EVERY:
         robot_groups = (_make_hercules_groups(mode) + _make_airmuseum_groups(mode))
-                        # + _make_kimera_multi_groups(mode) + _make_techtower_groups(mode))
+                        # + _make_kimera_multi_groups(mode) + _make_constellation_groups(mode))
         output_dir = Path(all_dir_name) / mode.name.lower()
     elif mode == GroupingMode.PAIRWISE_SEQ:
-        dataset_name = "techtower"
+        dataset_name = "constellation"
         dataset_seq = "V1.3"
         group_fns_by_dataset_name: Dict[str, Callable[[GroupingMode], List[RobotGroup]]] = {
             "airmuseum": _make_airmuseum_groups,
             "hercules": _make_hercules_groups,
             "kimera_multi": _make_kimera_multi_groups,
-            "techtower": _make_techtower_groups,
+            "constellation": _make_constellation_groups,
         }
         robot_groups = [g for g in group_fns_by_dataset_name[dataset_name](mode) if g.dataset_seq == dataset_seq]
         output_dir = Path(all_dir_name) / mode.name.lower() / dataset_name / dataset_seq

@@ -16,7 +16,7 @@ from typing import List, Tuple
 
 sys.path.insert(0, str(Path('/home') / getpass.getuser() / 'Research' / 'ROMAN_DEVEL'))
 sys.path.insert(0, str(Path(__file__).parent))
-from MeronomyGraph.data_loading.techtower import TechTowerDataLoaderSLAM
+from MeronomyGraph.data_loading.constellation import ConstellationDataLoaderSLAM
 from results_ROMAN import load_gt_data_ROMAN
 
 def plot_on_satellite(est_data_lst: List[OdometryData], robot_labels: List[str], robot_colors: List[str],
@@ -72,12 +72,13 @@ def main():
     method = "MG_TS_POA_POST_3r_SM"
     user = getpass.getuser()
     roman_root = Path('/home') / user / 'Research' / 'ROMAN_DEVEL'
-    dataset_path = str(Path('/media') / user / 'T73' / 'TechTower_Dataset' / dataset_version)
+    dataset_path = str(Path('/media') / user / 'T73' / 'Constellation_Dataset' / dataset_version)
     critical_invocation_params = {"use_lidar": False, "use_gt_odom": False}
-    figures_dir = Path('/home') / user / 'Research' / 'robotdataprocess' / 'figures' / ('techtower_' + dataset_version)
+    figures_dir = (Path('/home') / user / 'Research' / 'robotdataprocess' / 'figures'
+                   / ('constellation_' + dataset_version))
     figures_dir.mkdir(parents=True, exist_ok=True)
 
-    system_params = SLAMData.load_system_params(roman_root, "techtower", dataset_version, method)
+    system_params = SLAMData.load_system_params(roman_root, "constellation", dataset_version, method)
     est_data_lst = SLAMData.load_est_data(roman_root, system_params, robot_names, critical_invocation_params)
     drone_est = est_data_lst[robot_names.index(drone_name)]
     drone_gt = load_gt_data_ROMAN(dataset_version, [drone_name])[0]
@@ -104,12 +105,14 @@ def main():
     start_metrics_dictionary = PathData.calculate_traj_errors(drone_gt_synced, drone_est_align)
     print("Robot: ", drone_name, "RMS ATE (Start-Anchored): ", start_metrics_dictionary.APE.translation_part.rmse)
 
-    lat_lon = np.concatenate([dec_arr_to_float_arr(TechTowerDataLoaderSLAM._load_gnss(dataset_path, rn).lat_lon_alt[:, :2])
-                              for rn in robot_names])
+    lat_lon = np.concatenate([
+        dec_arr_to_float_arr(ConstellationDataLoaderSLAM._load_gnss(dataset_path, rn).lat_lon_alt[:, :2])
+        for rn in robot_names])
     with tempfile.TemporaryDirectory() as tmp_dir:
         image_path = Path(tmp_dir) / 'satellite.png'
         # The wide margin keeps the rotated image covering the clean figure's view, which is fit to the trajectories
-        x_edge_m, center_m = download_satellite_image(lat_lon, TechTowerDataLoaderSLAM._enu_origin(dataset_path)[:2],
+        x_edge_m, center_m = download_satellite_image(lat_lon,
+                                                      ConstellationDataLoaderSLAM._enu_origin(dataset_path)[:2],
                                                       60.0, image_path)
         plot_est_data_lst = [est_data_lst_start[robot_names.index(rn)] for rn in plot_robot_names]
         plot_on_satellite(plot_est_data_lst, robot_labels, robot_colors, image_path, x_edge_m, center_m,

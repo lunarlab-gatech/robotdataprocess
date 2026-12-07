@@ -6,28 +6,28 @@ from robotdataprocess.eval.RobotGroup import RobotGroupViz
 from typing import Dict, List
 
 sys.path.insert(0, str(Path('/home') / getpass.getuser() / 'Research' / 'ROMAN_DEVEL'))
-from MeronomyGraph.data_loading.techtower import TechTowerDataLoaderSLAM
+from MeronomyGraph.data_loading.constellation import ConstellationDataLoaderSLAM
 
 def load_gt_data_ROMAN(dataset_seq: str, robot_names: List) -> List[OdometryData]:
     """
     Load ground truth positions for a set of robots from their GNSS tracks in the shared ENU frame, both as
-    MeronomyGraph's TechTower dataloader reads them, so each version's track source and ENU origin match its
+    MeronomyGraph's Constellation dataloader reads them, so each version's track source and ENU origin match its
     results. Orientations are identity, as GNSS records none.
 
     Returns:
         List of OdometryData in the same order as robot_names, in ENU frame.
     """
-    dataset_path = str(Path('/media') / getpass.getuser() / 'T73' / 'TechTower_Dataset' / dataset_seq)
-    origin = TechTowerDataLoaderSLAM._enu_origin(dataset_path)
+    dataset_path = str(Path('/media') / getpass.getuser() / 'T73' / 'Constellation_Dataset' / dataset_seq)
+    origin = ConstellationDataLoaderSLAM._enu_origin(dataset_path)
 
     gt_data_list: List[OdometryData] = []
     for rn in robot_names:
-        gnss = TechTowerDataLoaderSLAM._load_gnss(dataset_path, rn)
+        gnss = ConstellationDataLoaderSLAM._load_gnss(dataset_path, rn)
         gt_data_list.append(gnss.to_PathData('enu', origin).to_OdometryData('enu', rn + '/gps'))
     return gt_data_list
 
 def make_viz_config() -> RobotGroupViz:
-    """Builds the TechTower robot display config, without a background image."""
+    """Builds the Constellation robot display config, without a background image."""
     name_map: Dict = {
         "Go2": "UGV",
         "Thunderstrike": "UAV",
