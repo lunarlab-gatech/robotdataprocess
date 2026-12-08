@@ -1,5 +1,5 @@
 from ..data_types.Data import ROSMsgLibType
-from ..data_types.SequentialData import SequentialData
+from ..data_types.SequentialData.SequentialData import SequentialData
 from collections import defaultdict
 from decimal import Decimal
 import glob

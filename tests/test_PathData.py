@@ -1440,6 +1440,52 @@ class TestPathData(unittest.TestCase):
                                                                                 [-1.0, 3.0, 3.0],
                                                                                 [-1.0, 2.0, 4.0]]), atol=1e-9)
 
+    def test_sync_and_align_evo(self):
+        """ Returns the synced gt and aligned est as evo trajectories plus the applied transform, associating by keyword. """
+        from evo.core import sync
+        gt, est = self._make_rotated_shifted_pair()
+        real_associate = sync.associate_trajectories
+
+        with unittest.mock.patch("robotdataprocess.data_types.PathData.sync.associate_trajectories",
+                                 side_effect=real_associate) as spy:
+            gt_traj, est_traj_align, T = PathData.sync_and_align_evo(gt, est, max_diff=0.1)
+
+        self.assertEqual(spy.call_args.kwargs, {"max_diff": 0.1})
+        np.testing.assert_array_equal(spy.call_args.args[0].timestamps, [0.0, 1.0, 2.0, 3.0])
+        np.testing.assert_array_equal(gt_traj.timestamps, [0.0, 1.0, 2.0, 3.0])
+        np.testing.assert_array_equal(est_traj_align.timestamps, [0.0, 1.0, 2.0, 3.0])
+        np.testing.assert_allclose(est_traj_align.positions_xyz, gt_traj.positions_xyz, atol=1e-9)
+        np.testing.assert_array_equal(T, PathData.compute_alignment(gt, est, max_diff=0.1))
+
+    def test_calculate_traj_errors_evo_skips_round_trip(self):
+        """ Metrics on the evo trajectories equal evo's own, while calculate_traj_errors delegates via to_evo. """
+        from evo.core import metrics
+        from evo.core.units import Unit
+        gt, est = self._make_rotated_shifted_pair()
+        est.positions[1] = est.positions[1] + np.array([Decimal('0.3'), Decimal('-0.2'), Decimal('0.1')], dtype=object)
+        gt_traj, est_traj_align, _ = PathData.sync_and_align_evo(gt, est, max_diff=0.1)
+
+        result = PathData.calculate_traj_errors_evo(gt_traj, est_traj_align)
+        ape = metrics.APE(metrics.PoseRelation.translation_part)
+        ape.process_data((deepcopy(gt_traj), deepcopy(est_traj_align)))
+        self.assertEqual(result.APE.translation_part.rmse, ape.get_statistic(metrics.StatisticsType.rmse))
+        self.assertGreater(result.APE.translation_part.rmse, 0.01)
+        self.assertIsNone(result.APE.point_distance_error_ratio)
+
+        # rpe_delta / rpe_delta_unit are forwarded to RPE only
+        result_delta_2 = PathData.calculate_traj_errors_evo(gt_traj, est_traj_align, rpe_delta=2.0)
+        rpe = metrics.RPE(metrics.PoseRelation.translation_part, delta=2.0, delta_unit=Unit.frames)
+        rpe.process_data((deepcopy(gt_traj), deepcopy(est_traj_align)))
+        self.assertEqual(result_delta_2.RPE.translation_part.rmse, rpe.get_statistic(metrics.StatisticsType.rmse))
+        self.assertNotEqual(result_delta_2.RPE.translation_part.rmse, result.RPE.translation_part.rmse)
+        self.assertEqual(result_delta_2.APE.translation_part.rmse, result.APE.translation_part.rmse)
+
+        # calculate_traj_errors is the same computation on the PathData's to_evo() trajectories
+        est_align, gt_synced = PathData.align(gt, est, max_diff=0.1)
+        self.assertEqual(PathData.calculate_traj_errors(gt_synced, est_align, rpe_delta=2.0).to_dict(),
+                         PathData.calculate_traj_errors_evo(gt_synced.to_evo(), est_align.to_evo(),
+                                                            rpe_delta=2.0).to_dict())
+
     # =========================================================================
     # === Regression: independent per-side seperate_PathData desyncs poses ====
     # =========================================================================

@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from robotdataprocess import LiDARData, CoordinateFrame, ImuData, OdometryData
 from robotdataprocess.data_types.Data import ROSMsgLibType
-from robotdataprocess.data_types.SequentialData import SequentialData
+from robotdataprocess.data_types.SequentialData.SequentialData import SequentialData
 from robotdataprocess.data_types.ImageData.ImageData import ImageData
 from robotdataprocess.data_types.ImageData.ImageDataInMemory import ImageDataInMemory
 from robotdataprocess.data_types.OdometryData import PATH_SLICE_STEP

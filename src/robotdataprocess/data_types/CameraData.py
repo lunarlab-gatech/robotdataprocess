@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from .Data import ROSMsgLibType
-from .SequentialData import SequentialData
+from .SequentialData.SequentialData import SequentialData
 import cv2
 import decimal
 from decimal import Decimal
@@ -195,8 +195,8 @@ class CameraData(SequentialData):
             raise ValueError(f"height must be positive, got {self.height}")
 
     def _invalidate_cache(self):
-        """ Hook for subclasses to clear cached data after mutations. No-op in CameraData. """
-        pass
+        """ Hook for subclasses to clear cached data after mutations. CameraData adds no caches of its own. """
+        super()._invalidate_cache()
 
     def __eq__(self, other) -> bool:
         parent_result = super().__eq__(other)
@@ -227,6 +227,26 @@ class CameraData(SequentialData):
             print(f"  [__eq__] P not equal")
             return False
         return True
+
+    @property
+    def fx(self) -> float:
+        """ Focal length in x (pixels), ``K[0, 0]``. """
+        return self.K[0, 0]
+
+    @property
+    def fy(self) -> float:
+        """ Focal length in y (pixels), ``K[1, 1]``. """
+        return self.K[1, 1]
+
+    @property
+    def cx(self) -> float:
+        """ Principal point x coordinate (pixels), ``K[0, 2]``. """
+        return self.K[0, 2]
+
+    @property
+    def cy(self) -> float:
+        """ Principal point y coordinate (pixels), ``K[1, 2]``. """
+        return self.K[1, 2]
 
     def get_R(self) -> NDArray:
         """
@@ -407,6 +427,30 @@ class CameraData(SequentialData):
                    distortion_model=distortion_model, camera_model=camera_model,
                    timeshift_cam_imu=timeshift_cam_imu,
                    K=K, D=D, R=R, P=P)
+
+    @classmethod
+    def from_K_mono(cls, frame_id: str, width: Union[int, np.integer], height: Union[int, np.integer],
+                    K: Union[NDArray, list], D: Union[NDArray, list]) -> CameraData:
+        """
+        Create a monocular CameraData from an intrinsic matrix, via ``from_user_mono`` with K's focal lengths and
+        principal point (as floats), D, and the image size (as ints).
+
+        Args:
+            frame_id: The camera's optical frame ID.
+            width: Image width in pixels.
+            height: Image height in pixels.
+            K: Intrinsic matrix, as a 3x3 array or a flat row-major 9-element list/array.
+            D: Distortion coefficients (may be empty).
+        Returns:
+            CameraData: The camera model.
+        Raises:
+            ValueError: If K has skew or its last row is not [0, 0, 1], which CameraData cannot represent.
+        """
+        K_3x3: NDArray = np.array(K).reshape((3, 3))
+        if K_3x3[0, 1] != 0 or K_3x3[1, 0] != 0 or K_3x3[2].tolist() != [0, 0, 1]:
+            raise ValueError(f"K must have zero skew and a last row of [0, 0, 1], got {K_3x3.tolist()}")
+        return cls.from_user_mono(frame_id, int(width), int(height), float(K_3x3[0, 0]), float(K_3x3[1, 1]),
+                                  float(K_3x3[0, 2]), float(K_3x3[1, 2]), D=np.array(D))
 
     @classmethod
     def from_Unreal_Engine_CameraActor(cls, frame_id: str, width: int, height: int,

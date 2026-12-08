@@ -4,6 +4,7 @@ import multiprocessing
 import numpy as np
 import os
 from pathlib import Path
+from robotdataprocess import NoDataNearTimeException
 from robotdataprocess.data_types.CameraData import CameraData
 from robotdataprocess.data_types.ImageData.ImageData import ImageData
 from robotdataprocess.data_types.ImageData.ImageDataInMemory import ImageDataInMemory
@@ -1265,6 +1266,26 @@ class TestImageDataOnDisk(unittest.TestCase):
         # A different type holding equal pixel data should not be equal (type check in Data.__eq__)
         data_mem = ImageDataInMemory.from_image_files(folder_path, 'optical')
         self.assertNotEqual(data, data_mem)
+
+
+
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
+class TestImageDataOnDiskLookup(unittest.TestCase):
+    """ img(t) loads the nearest image lazily from disk, like robotdatapy's raw ImgData.img. """
+
+    def test_img_loads_nearest_png(self):
+        """ The nearest (later on ties) PNG is loaded through the lazy array; beyond tolerance raises. """
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            for i, t in enumerate(['0.0', '0.25', '0.5']):
+                path = Path(tmp) / f'{t}.png'
+                Image.fromarray(np.full((2, 3), 10 * i, dtype=np.uint8)).save(path)
+                paths.append(path)
+            data = ImageDataOnDisk('cam', [0.0, 0.25, 0.5], 2, 3, ImageData.ImageEncoding.Mono8, paths)
+            np.testing.assert_array_equal(data.img(0.3), np.full((2, 3), 10, dtype=np.uint8))
+            np.testing.assert_array_equal(data.img(0.375, time_tol=0.2), np.full((2, 3), 20, dtype=np.uint8))
+            with self.assertRaises(NoDataNearTimeException):
+                data.img(0.7)
 
 
 if __name__ == "__main__":

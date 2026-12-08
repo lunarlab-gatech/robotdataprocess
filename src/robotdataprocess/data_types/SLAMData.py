@@ -4,6 +4,7 @@ from .LoopClosureData.LoopClosureDataResult import LoopClosureFilterMode
 from .OdometryData import OdometryData
 import copy
 import itertools
+from ..params.HashedParams import HashedParams
 from pathlib import Path
 import sys
 from typing import Any, Dict, List, Optional, Tuple
@@ -16,7 +17,8 @@ class SLAMData(Data):
     runtime/data-size/matcher stats. Built via :meth:`from_MeronomyGraph`.
 
     Attributes:
-        system_params: The loaded SystemParams for this run.
+        system_params: The loaded SystemParams for this run; typed as its HashedParams base, the
+            concrete class is MeronomyGraph's SystemParams (see :meth:`load_system_params`).
         robot_names: Robot names in this group, sorted.
         pre_opt_est_trajectories: Pre-optimize estimated trajectories, in robot_names order.
         estimated_trajectories: Post-optimize estimated trajectories, in robot_names order.
@@ -30,7 +32,7 @@ class SLAMData(Data):
         mg_match: MG two-stage matcher stage-count/field stats, or ``None`` for non-MG runs.
     """
 
-    system_params: Any
+    system_params: HashedParams
     robot_names: List[str]
     pre_opt_est_trajectories: List[OdometryData]
     estimated_trajectories: List[OdometryData]
@@ -41,7 +43,7 @@ class SLAMData(Data):
     data_num_objects_sent: Optional[int]
     mg_match: Optional[Dict]
 
-    def __init__(self, system_params: Any, robot_names: List[str],
+    def __init__(self, system_params: HashedParams, robot_names: List[str],
                 estimated_trajectories: List[OdometryData],
                 alignment_loop_closures: LoopClosureData, inlier_loop_closures: LoopClosureData,
                 timing: Dict[str, Dict[Any, Any]], data_size_mb: float, data_num_objects_sent: Optional[int],
@@ -87,7 +89,7 @@ class SLAMData(Data):
 
     @staticmethod
     def load_system_params(mg_root: Path, dataset_name: str, dataset_seq: str, method: str,
-                           param_overrides: Optional[Dict[str, Any]] = None) -> Any:
+                           param_overrides: Optional[Dict[str, Any]] = None) -> HashedParams:
         """
         Loads the SystemParams for one experiment config, used to reconstruct hash-addressed result
         directories. dataset_name/dataset_seq are stored on the returned SystemParams.
@@ -101,7 +103,8 @@ class SLAMData(Data):
                 the result directory hashes are computed; None for none.
 
         Returns:
-            The loaded SystemParams.
+            The loaded SystemParams: a HashedParams subclass whose concrete class is imported
+            dynamically from MeronomyGraph (MeronomyGraph.params.system_params.SystemParams).
         """
         SLAMData.ensure_MeronomyGraph_importable(mg_root)
         SystemParams = ModuleImporter.get_module_attribute('MeronomyGraph.params.system_params', 'SystemParams')
@@ -110,7 +113,7 @@ class SLAMData(Data):
                                                    overrides=param_overrides)
 
     @staticmethod
-    def load_est_data(mg_root: Path, system_params: Any,
+    def load_est_data(mg_root: Path, system_params: HashedParams,
                 robot_names: List[str], critical_invocation_params: Dict[str, Any]) -> List[OdometryData]:
         """
         Load estimated trajectories for a set of robots from ROMAN offline RPGO output.
@@ -135,7 +138,7 @@ class SLAMData(Data):
         ]
 
     @staticmethod
-    def load_kimera_rpgo_first_stage_est_data(mg_root: Path, system_params: Any,
+    def load_kimera_rpgo_first_stage_est_data(mg_root: Path, system_params: HashedParams,
                                                     robot_names: List[str], critical_invocation_params: Dict[str, Any]) -> List[OdometryData]:
         """
         Load pre-optimize (first-stage) estimated trajectories for a set of robots.
@@ -160,7 +163,7 @@ class SLAMData(Data):
         ]
 
     @staticmethod
-    def load_LC_data(mg_root: Path, system_params: Any, robot_names: List[str],
+    def load_LC_data(mg_root: Path, system_params: HashedParams, robot_names: List[str],
                         critical_invocation_params: Dict[str, Any],
                         names_override: Optional[Dict] = None) -> Tuple[LoopClosureData, LoopClosureData]:
         """
@@ -249,7 +252,7 @@ class SLAMData(Data):
         return attempt_seconds
 
     @staticmethod
-    def load_timing_data(mg_root: Path, system_params: Any,
+    def load_timing_data(mg_root: Path, system_params: HashedParams,
                             robot_names: List[str], critical_invocation_params: Dict[str, Any]) -> Dict[str, Dict]:
         """
         Load the runtime (s) breakdown for a ROMAN run on a robot group, keyed by the robot
@@ -317,7 +320,7 @@ class SLAMData(Data):
         return {"align": align, "mapping": mapping, "offline_rpgo": offline_rpgo}
 
     @staticmethod
-    def load_data_size(mg_root: Path, system_params: Any,
+    def load_data_size(mg_root: Path, system_params: HashedParams,
                             robot_names: List[str], critical_invocation_params: Dict[str, Any]) -> Tuple[float, Optional[int]]:
         """
         Load the total estimated communication data size (decimal MB, 1 MB = 1,000,000 bytes)
@@ -386,7 +389,7 @@ class SLAMData(Data):
         return total_bytes / 1_000_000, total_num_objects_sent
 
     @staticmethod
-    def load_mg_match_stats(mg_root: Path, system_params: Any,
+    def load_mg_match_stats(mg_root: Path, system_params: HashedParams,
                                 robot_names: List[str], critical_invocation_params: Dict[str, Any]) -> Optional[Dict]:
         """
         Count MG two-stage matcher calls by stage for a robot group.

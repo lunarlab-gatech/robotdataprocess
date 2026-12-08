@@ -5,13 +5,13 @@ import copy
 import csv
 import cv2
 from .Data import CoordinateFrame, TransformType
-from .SequentialData import SequentialData
+from .SequentialData.SequentialData import SequentialData
 from decimal import Decimal
 from evo.core import sync, metrics
 from evo.core.trajectory import PoseTrajectory3D
 from evo.core.units import Unit
 import math
-from ..utils.math_utils import interpolate_poses
+from ..utils.math_utils import interpolate_poses, interpolate_positions, transform_to_xyz_quat, xyz_quat_to_transform
 from ..utils.PathDataAlignResult import PathDataAlignResult, PoseRelationErrors, TrajErrorStatistics
 from ..utils.VideoGenerator import VideoGenerator
 from ..utils import visualization_utils
@@ -84,8 +84,106 @@ class PathData(SequentialData):
         return True
 
     def _invalidate_cache(self):
-        """ Hook for subclasses to clear cached data after mutations. No-op in PathData. """
-        pass
+        """ Hook for subclasses to clear cached data after mutations. PathData adds no caches of its own. """
+        super()._invalidate_cache()
+
+    # =========================================================================
+    # ============================= Time Lookups ==============================
+    # =========================================================================
+
+    def _lookup(self, t: float, interp: Optional[bool], time_tol: Optional[float], causal: Optional[bool],
+                with_orientation: bool) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+        """
+        Position (and orientation if requested) at ``t``, as robotdatapy's PoseData computes them: stored samples
+        (copied, quaternion unnormalized) when not interpolating or when ``idx`` brackets t with one sample, else
+        ``p0 + (p1-p0)*(t-t0)/(t1-t0)`` and a two-sample Slerp over the bracketing pair.
+
+        Args:
+            t: Query time in seconds.
+            interp: Per-call override of the lookup params' ``interp``.
+            time_tol: Per-call override of ``time_tol``.
+            causal: Per-call override of ``causal``.
+            with_orientation: Also compute the orientation.
+        Returns:
+            Tuple[np.ndarray, Optional[np.ndarray]]: (3,) position and (4,) xyzw quaternion (None if not requested).
+        """
+        params = self._resolve_lookup_params(interp, time_tol, causal)
+        idx = self.idx(t, interp=params.interp, time_tol=params.time_tol, causal=params.causal)
+        positions = self._get_float_array('positions')
+        orientations = self._get_float_array('orientations')
+
+        # A single sample (not interpolating, exact hit, or clamped at an end) is returned as stored
+        if not params.interp:
+            return positions[idx].copy(), orientations[idx].copy() if with_orientation else None
+        if idx[0] == idx[1]:
+            return positions[idx[0]].copy(), orientations[idx[0]].copy() if with_orientation else None
+
+        # Interpolate within the bracketing pair, kept in idx order (reversed on duplicate times)
+        pair_ts = self._get_float_array('timestamps')[idx]
+        target = np.array([t], dtype=np.float64)
+        if not with_orientation:
+            return interpolate_positions(pair_ts, positions[idx], target, lerp_from_start=True)[0], None
+        new_pos, new_quat = interpolate_poses(pair_ts, positions[idx], orientations[idx], target, lerp_from_start=True)
+        return new_pos[0], new_quat[0]
+
+    def position(self, t: float, interp: Optional[bool] = None, time_tol: Optional[float] = None,
+                 causal: Optional[bool] = None) -> np.ndarray:
+        """
+        The position at ``t``; see ``_lookup``. On duplicate times equal to t this is nan (0/0).
+
+        Args:
+            t: Query time in seconds.
+            interp: Per-call override of the lookup params' ``interp`` (None uses the object's params).
+            time_tol: Per-call override of ``time_tol``.
+            causal: Per-call override of ``causal``.
+        Returns:
+            np.ndarray: (3,) float64 position.
+        Raises:
+            NoDataNearTimeException: As for ``idx``.
+        """
+        return self._lookup(t, interp, time_tol, causal, with_orientation=False)[0]
+
+    def orientation(self, t: float, interp: Optional[bool] = None, time_tol: Optional[float] = None,
+                    causal: Optional[bool] = None) -> np.ndarray:
+        """
+        The xyzw quaternion at ``t``; see ``_lookup``.
+
+        Args:
+            t: Query time in seconds.
+            interp: Per-call override of the lookup params' ``interp`` (None uses the object's params).
+            time_tol: Per-call override of ``time_tol``.
+            causal: Per-call override of ``causal``.
+        Returns:
+            np.ndarray: (4,) float64 quaternion (x, y, z, w).
+        Raises:
+            NoDataNearTimeException: As for ``idx``.
+            ValueError: From the Slerp, if interpolating on duplicate times equal to t.
+        """
+        return self._lookup(t, interp, time_tol, causal, with_orientation=True)[1]
+
+    def T_WB(self, t: float, interp: Optional[bool] = None, time_tol: Optional[float] = None,
+             causal: Optional[bool] = None) -> np.ndarray:
+        """
+        The 4x4 pose at ``t``, built from ``position`` and ``orientation`` (the quaternion normalized by scipy).
+
+        Args:
+            t: Query time in seconds.
+            interp: Per-call override of the lookup params' ``interp`` (None uses the object's params).
+            time_tol: Per-call override of ``time_tol``.
+            causal: Per-call override of ``causal``.
+        Returns:
+            np.ndarray: 4x4 float64 transform of the body in this path's frame.
+        Raises:
+            NoDataNearTimeException: As for ``idx``.
+            ValueError: From the Slerp, if interpolating on duplicate times equal to t.
+        """
+        position, orientation = self._lookup(t, interp, time_tol, causal, with_orientation=True)
+        return xyz_quat_to_transform(position, orientation)
+
+    def pose(self, t: float, interp: Optional[bool] = None, time_tol: Optional[float] = None,
+             causal: Optional[bool] = None) -> np.ndarray:
+        """ Same as ``T_WB``. """
+        return self.T_WB(t, interp, time_tol, causal)
 
     # =========================================================================
     # ========================= Manipulation Methods ==========================
@@ -319,6 +417,30 @@ class PathData(SequentialData):
     # =========================================================================
     # ============================ Class Methods ==============================
     # =========================================================================
+
+    @classmethod
+    def from_times_and_poses(cls, frame_id: str, timestamps: Union[np.ndarray, List], poses: List[np.ndarray],
+                             frame: CoordinateFrame) -> PathData:
+        """
+        Creates a PathData from 4x4 poses, taking each translation column and its scipy xyzw quaternion.
+
+        Args:
+            frame_id: The frame the poses are expressed in.
+            timestamps: (N,) timestamps in seconds.
+            poses: N 4x4 rigid body transforms.
+            frame: The coordinate system convention of this data.
+        Returns:
+            PathData: Instance of this class (default lookup params).
+        Raises:
+            ValueError: If a pose is not 4x4.
+        """
+        positions: List[np.ndarray] = []
+        orientations: List[np.ndarray] = []
+        for pose in poses:
+            xyz, quat = transform_to_xyz_quat(pose, separate=True)
+            positions.append(xyz)
+            orientations.append(quat)
+        return cls(frame_id, timestamps, np.array(positions), np.array(orientations), frame)
 
     @classmethod
     def from_ros2_bag(cls, bag_path: Union[Path, str], odom_topic: str, frame: CoordinateFrame) -> PathData:
@@ -1266,6 +1388,28 @@ class PathData(SequentialData):
                     str(self.orientations[i][2])])
                 pbar.update(1)
 
+    def to_kimera_multi_gt_csv(self, csv_path: Union[Path, str]):
+        """
+        Writes the path in robotdatapy's Kimera-Multi ground-truth csv layout, overwriting any existing file: a
+        ``#timestamp_kf,x,y,z,qx,qy,qz,qw`` header, then per timestamp ``int(t/1e-9)``, the position and the
+        quaternion in w, x, y, z order (despite the header), each row read through ``position``/``orientation``
+        with this object's lookup params and floats written as Python ``repr``.
+
+        Args:
+            csv_path (Path | str): Path to the output csv file.
+        Raises:
+            NoDataNearTimeException: If a lookup at a stored timestamp is out of tolerance.
+            ValueError: If interpolating on duplicate timestamps.
+        """
+        rows: List[list] = [['#timestamp_kf', 'x', 'y', 'z', 'qx', 'qy', 'qz', 'qw']]
+        for t in self._get_float_array('timestamps'):
+            position = self.position(t)
+            orientation = self.orientation(t)
+            rows.append([int(t / 1e-9)] + position.tolist() + [orientation[3]] + orientation[:3].tolist())
+        with open(csv_path, 'w') as f:
+            writer = csv.writer(f)
+            writer.writerows(rows)
+
     def to_txt_file(self, file_path: Union[Path, str], data_to_column: Union[List[int], None] = None):
         """
         Writes the path data to a space-separated text file. This is the inverse
@@ -1566,7 +1710,7 @@ class PathData(SequentialData):
             number of rows.
         """
 
-        gt_traj, est_traj_align, _ = PathData._sync_and_align_evo(gt_path, est_path, max_diff)
+        gt_traj, est_traj_align, _ = PathData.sync_and_align_evo(gt_path, est_path, max_diff)
 
         # Convert the aligned trajectory data back to PathData objects. Duplicate
         # timestamps are kept as-is (prune_duplicates=False) so that est_path_align
@@ -1591,12 +1735,12 @@ class PathData(SequentialData):
         Returns:
             np.ndarray: 4x4 pose of est_path's frame in gt_path's frame.
         """
-        _, _, T = PathData._sync_and_align_evo(gt_path, est_path, max_diff)
+        _, _, T = PathData.sync_and_align_evo(gt_path, est_path, max_diff)
         return T
 
     @staticmethod
-    def _sync_and_align_evo(gt_path: PathData, est_path: PathData,
-                            max_diff: float) -> Tuple[PoseTrajectory3D, PoseTrajectory3D, np.ndarray]:
+    def sync_and_align_evo(gt_path: PathData, est_path: PathData,
+                           max_diff: float) -> Tuple[PoseTrajectory3D, PoseTrajectory3D, np.ndarray]:
         """
         Time-syncs gt_path and est_path (via evo's associate_trajectories) and rigidly aligns the synced est
         trajectory onto the synced gt trajectory, as evo trajectories.
@@ -1610,7 +1754,7 @@ class PathData(SequentialData):
             Tuple[PoseTrajectory3D, PoseTrajectory3D, np.ndarray]: ``(gt_traj_synced, est_traj_align, T)``, where
             T is the 4x4 transform that was applied to the synced est trajectory.
         """
-        gt_traj, est_traj = sync.associate_trajectories(gt_path.to_evo(), est_path.to_evo(), max_diff)
+        gt_traj, est_traj = sync.associate_trajectories(gt_path.to_evo(), est_path.to_evo(), max_diff=max_diff)
         est_traj_align: PoseTrajectory3D = copy.deepcopy(est_traj)
         r_a, t_a, _ = est_traj_align.align(gt_traj, correct_scale=False, correct_only_scale=False)
         T = np.eye(4)
@@ -1655,6 +1799,25 @@ class PathData(SequentialData):
         # Convert from PathData object to PoseTrajectory3D (evo)
         gt_traj: PoseTrajectory3D = gt_path_synced.to_evo()
         est_traj_align: PoseTrajectory3D = est_path_align.to_evo()
+        return PathData.calculate_traj_errors_evo(gt_traj, est_traj_align, rpe_delta, rpe_delta_unit)
+
+    @staticmethod
+    def calculate_traj_errors_evo(gt_traj: PoseTrajectory3D, est_traj_align: PoseTrajectory3D,
+                                  rpe_delta: float = 1.0, rpe_delta_unit: Unit = Unit.frames) -> PathDataAlignResult:
+        """
+        Same as ``calculate_traj_errors``, but on the evo trajectories themselves (e.g. the first two outputs of
+        ``sync_and_align_evo``). Skipping the PathData round trip keeps the aligned poses exactly as evo computed
+        them, whereas rebuilding them from positions and quaternions changes their last bits.
+
+        Args:
+            gt_traj: Ground truth trajectory, synced to est_traj_align.
+            est_traj_align: Estimated trajectory, aligned onto gt_traj.
+            rpe_delta: Step size between the pose pairs used for RPE. Does not affect APE. Defaults to ``1.0``.
+            rpe_delta_unit: Unit of ``rpe_delta``. Defaults to ``Unit.frames``.
+
+        Returns:
+            PathDataAlignResult: Error metrics, with ``.APE``/``.RPE`` broken down by ``PoseRelation``.
+        """
 
         path_pair: Tuple[PoseTrajectory3D, PoseTrajectory3D] = (gt_traj, est_traj_align)
 

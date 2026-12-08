@@ -23,7 +23,7 @@ from ..utils.math_utils import interpolate_poses
 from ..utils.ModuleImporter import ModuleImporter
 from .Data import CoordinateFrame, ROSMsgLibType
 from .PathData import PathData
-from .SequentialData import SequentialData
+from .SequentialData.SequentialData import SequentialData
 from ..ros.Ros2BagWrapper import Ros2BagWrapper
 
 @typechecked
@@ -57,8 +57,8 @@ class LiDARData(SequentialData):
         self.transformations: List[Callable] = []
 
     def _invalidate_cache(self):
-        """ Hook for subclasses to clear cached data after mutations. No-op in LiDARData. """
-        pass
+        """ Hook for subclasses to clear cached data after mutations. LiDARData adds no caches of its own. """
+        super()._invalidate_cache()
 
     def __eq__(self, other) -> bool:
         parent_result = super().__eq__(other)

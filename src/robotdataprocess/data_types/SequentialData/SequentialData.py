@@ -1,26 +1,39 @@
 from __future__ import annotations
 
-from ..utils.conversion_utils import col_to_dec_arr
-from .Data import Data, CoordinateFrame, ROSMsgLibType
+from ...utils.conversion_utils import col_to_dec_arr, dec_arr_to_float_arr
+from ..Data import Data, CoordinateFrame, ROSMsgLibType
+import dataclasses
 from decimal import Decimal
 import matplotlib.pyplot as plt
+from .NoDataNearTimeException import NoDataNearTimeException
 import numpy as np
+from .SequentialDataLookupParams import SequentialDataLookupParams
 from typeguard import typechecked
-from typing import List, Tuple
+from typing import Dict, List, Optional, Tuple, Union
+from ...utils.math_utils import nearest_index
 
 class SequentialData(Data):
     """
     Data class for sequential (time-ordered) data. Provides timestamps, hertz analysis,
-    and methods that should be overwritten by children.
+    time lookups, and methods that should be overwritten by children.
+
+    Attributes:
+        timestamps: (N,) Decimal timestamps in seconds.
+        _lookup_params: How lookups (``idx``, ``nearest_time``, ...) resolve a query time.
+        _float_cache: Per attribute name, the (source array, float64 copy) pair the lookups compute on.
     """
 
     timestamps: np.ndarray[Decimal]
+    _lookup_params: SequentialDataLookupParams
+    _float_cache: Dict[str, Tuple[np.ndarray, np.ndarray]]
 
     @typechecked
     def __init__(self, frame_id: str, timestamps: np.ndarray | list):
 
         super().__init__(frame_id)
         self.timestamps = col_to_dec_arr(timestamps)
+        self._lookup_params = SequentialDataLookupParams()
+        self._float_cache = {}
 
         # Check to ensure that all timestamps are sequential
         warned = False
@@ -29,6 +42,7 @@ class SequentialData(Data):
                 print(f"Warning: Timestamps {self.timestamps[i]} and {self.timestamps[i+1]} do not come in sequential order!")
                 warned = True
 
+    # NOTE: Lookup params are query settings, not data, so they are not compared
     def __eq__(self, other) -> bool:
         parent_result = super().__eq__(other)
         if parent_result is not True:
@@ -52,8 +66,25 @@ class SequentialData(Data):
         return len(self.timestamps)
 
     def _invalidate_cache(self):
-        """ Hook for subclasses to clear cached data after mutations. No-op in SequentialData. """
-        pass
+        """ Clears cached data after mutations; subclasses with their own caches extend it and call super. """
+        self._float_cache = {}
+
+    def _get_float_array(self, name: str) -> np.ndarray:
+        """
+        A float64 copy (``float(d)`` per element) of the array attribute ``name``, rebuilt whenever that
+        attribute is reassigned or ``_invalidate_cache`` runs. Lookups compute on these, never on Decimals.
+
+        Args:
+            name: Attribute name, e.g. ``'timestamps'``.
+        Returns:
+            np.ndarray: The cached float64 array; do not modify it.
+        """
+        source: np.ndarray = getattr(self, name)
+        cached = self._float_cache.get(name)
+        if cached is None or cached[0] is not source:
+            cached = (source, dec_arr_to_float_arr(source))
+            self._float_cache[name] = cached
+        return cached[1]
 
     # =========================================================================
     # ========================= Manipulation Methods ==========================
@@ -82,6 +113,135 @@ class SequentialData(Data):
             NotImplementedError: Always; must be overridden by subclasses.
         """
         raise NotImplementedError("This method needs to be overwritten by the child Data class!")
+
+    # =========================================================================
+    # ============================= Time Lookups ==============================
+    # =========================================================================
+
+    @typechecked
+    def set_lookup_params(self, params: SequentialDataLookupParams) -> None:
+        """ Replaces the params every lookup uses unless overridden per call. """
+        self._lookup_params = params
+
+    def get_lookup_params(self) -> SequentialDataLookupParams:
+        """ The params every lookup uses unless overridden per call. """
+        return self._lookup_params
+
+    def _resolve_lookup_params(self, interp: Optional[bool], time_tol: Optional[float],
+                               causal: Optional[bool]) -> SequentialDataLookupParams:
+        """ This object's lookup params with the given non-None per-call overrides applied (and validated). """
+        overrides: dict = {}
+        if interp is not None:
+            overrides['interp'] = interp
+        if time_tol is not None:
+            overrides['time_tol'] = time_tol
+        if causal is not None:
+            overrides['causal'] = causal
+        return dataclasses.replace(self._lookup_params, **overrides)
+
+    @property
+    def t0(self) -> np.float64:
+        """ The first timestamp, as float64. """
+        return self._get_float_array('timestamps')[0]
+
+    @property
+    def tf(self) -> np.float64:
+        """ The last timestamp, as float64. """
+        return self._get_float_array('timestamps')[-1]
+
+    def idx(self, t: float, force_single: bool = False, force_double: bool = False, interp: Optional[bool] = None,
+            time_tol: Optional[float] = None, causal: Optional[bool] = None) -> Union[np.int64, List[np.int64]]:
+        """
+        Index of the sample nearest to ``t`` (a tie goes to the later sample), or, when interpolating, the indices
+        ``[i0, i1]`` of the last sample <= t and the first sample >= t (both the end sample when t is outside the
+        data). Timestamps are assumed sorted; computed on float64 timestamps, matching robotdatapy's ``idx``.
+
+        Args:
+            t: Query time in seconds (a float, not a Decimal).
+            force_single: Return a single index even when interpolating.
+            force_double: Return a bracketing pair even when not interpolating.
+            interp: Per-call override of the lookup params' ``interp`` (None uses the object's params).
+            time_tol: Per-call override of ``time_tol``.
+            causal: Per-call override of ``causal``.
+        Returns:
+            np.int64 | List[np.int64]: A single index, or ``[i0, i1]``. On duplicate times equal to t, i0 > i1.
+        Raises:
+            ValueError: If both force flags are set, or a causal lookup is forced to return a pair.
+            TypeError: If t is a Decimal.
+            NoDataNearTimeException: If the data is empty, t is NaN, a causal t precedes every sample, or a
+                returned sample is more than ``time_tol`` from t (each of a pair is checked).
+        """
+        if force_single and force_double:
+            raise ValueError("Cannot force single and double")
+        params = self._resolve_lookup_params(interp, time_tol, causal)
+        find_double = (params.interp or force_double) and not force_single
+        if params.causal and find_double:
+            raise ValueError("A causal lookup returns a single index; it cannot be forced to return a pair.")
+
+        if len(self._get_float_array('timestamps')) == 0:
+            raise NoDataNearTimeException(t_desired=t)
+        if isinstance(t, Decimal):
+            raise TypeError(f"Lookup times must be floats, not Decimal ({t}).")
+        if np.isnan(t):
+            raise NoDataNearTimeException(t_desired=t)
+
+        if params.causal or find_double:
+            return SequentialData._bracketing_indices(self._get_float_array('timestamps'), t, params.time_tol,
+                                                      params.causal)
+        return np.int64(nearest_index(self._get_float_array('timestamps'), t, ties_to_later=True,
+                                      tolerance=params.time_tol))
+
+    def nearest_time(self, t: float, time_tol: Optional[float] = None, causal: Optional[bool] = None) -> np.float64:
+        """
+        The timestamp of the single sample ``idx`` picks for ``t`` (never interpolated), as float64.
+
+        Args:
+            t: Query time in seconds.
+            time_tol: Per-call override of the lookup params' ``time_tol``.
+            causal: Per-call override of ``causal``.
+        Returns:
+            np.float64: The chosen sample's timestamp.
+        Raises:
+            NoDataNearTimeException: As for ``idx``.
+        """
+        i = self.idx(t, force_single=True, time_tol=time_tol, causal=causal)
+        return self._get_float_array('timestamps')[i]
+
+    @staticmethod
+    def _bracketing_indices(ts: np.ndarray, t: float, time_tol: float,
+                            causal: bool) -> Union[np.int64, List[np.int64]]:
+        """
+        robotdatapy's two-sided bracketing: the last index with ts <= t and the first with ts >= t, each replaced
+        by the other when missing (t outside the data). Causal lookups return only the former.
+
+        Args:
+            ts: (N,) sorted, non-empty float64 timestamps.
+            t: Query time (not NaN).
+            time_tol: Maximum allowed |ts[i] - t| for every returned index.
+            causal: Return only the last index with ts <= t.
+        Returns:
+            np.int64 | List[np.int64]: The causal index, or ``[before, after]``.
+        Raises:
+            NoDataNearTimeException: If a causal t precedes every sample, or a returned sample is beyond time_tol.
+        """
+        before = np.searchsorted(ts, t, side='right') - 1
+        after = np.searchsorted(ts, t, side='left')
+
+        if causal:
+            if before < 0:
+                raise NoDataNearTimeException(t_desired=t)
+            if abs(ts[before] - t) > time_tol:
+                raise NoDataNearTimeException(t_desired=t, t_closest=ts[before])
+            return before
+
+        # Clamp to the end sample when t is outside the data
+        if before < 0:
+            before = after
+        if after == len(ts):
+            after = before
+        if abs(ts[before] - t) > time_tol or abs(ts[after] - t) > time_tol:
+            raise NoDataNearTimeException(t_desired=t, t_closest=[ts[before], ts[after]])
+        return [before, after]
 
     # =========================================================================
     # =========================== Conversion to ROS ===========================

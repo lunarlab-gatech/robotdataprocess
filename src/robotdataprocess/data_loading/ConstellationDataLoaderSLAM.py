@@ -1,0 +1,443 @@
+from __future__ import annotations
+
+from .DataLoaderSLAM import DataLoaderSLAM
+from .DataParams import DataParams
+from decimal import Decimal
+import numpy as np
+from pathlib import Path
+from robotdataprocess import CameraData, CoordinateFrame, ImageData, ImageDataOnDisk, OdometryData, PathData, SequentialDataLookupParams
+from robotdataprocess.data_types.GNSSData import GNSSData
+from robotdataprocess.utils.conversion_utils import dec_arr_to_float_arr
+from scipy.spatial.transform import Rotation as R
+from .SensorCalibration import SensorCalibration
+from typing import Optional
+
+
+class ConstellationDataLoaderSLAM(DataLoaderSLAM):
+    """
+    Dataloader for the Constellation dataset: one ROS2 bag and one phone-recorded GPX track per robot, with
+    the GPX track (in a shared ENU frame) as position-only ground truth.
+    """
+
+    # Robots in the dataset
+    ROBOTS: tuple[str, ...] = ("Go2", "Thunderstrike")
+
+    # GPX track recorded alongside each robot
+    GPX_FILE: dict[str, str] = {"Go2": "Go2.gpx", "Thunderstrike": "Thunderstrike.gpx"}
+
+    # Per version, robots whose track is a GnssLogger log (its chipset GPS fixes) instead of GPX_FILE
+    GNSS_LOG_FILE: dict[str, dict[str, str]] = {"V1.2": {"Go2": "go2_gnss_log_2026_12_03_12_06_47.txt"},
+                                                "V1.3": {"Go2": "go2_gnss_log_2026_12_03_15_35_39.txt"}}
+
+    # Per version, robots whose track is the PX4 GPS (px4_msgs/SensorGps on /{robot}/gps) in their bag, by the CSV in
+    # results/robotdataprocess of rangefinder heights above the ground, extracted from their PX4 log by
+    # robotdataprocess's extract_px4_height.py. PX4's GPS altitude wanders by tens of metres, so each fix's ellipsoid
+    # height is rebuilt as the ground's at takeoff plus the antenna's above the ground.
+    PX4_GPS_HEIGHT_FILE: dict[str, dict[str, str]] = {"V1.3": {"Thunderstrike": "Thunderstrike_height_above_ground.csv"}}
+
+    # Ellipsoid height (m) of the ground at takeoff: the median of the Go2 phone's fixes within 10 m (249.0 m) minus
+    # the phone's 18.5 in above the ground
+    TAKEOFF_GROUND_ALT: dict[str, dict[str, float]] = {"V1.3": {"Thunderstrike": 248.53}}
+
+    # Height (m) of the antenna above the rangefinder's zero: 1 ft above the ground at rest, where it reads 0.0998 m
+    GPS_ABOVE_RANGE_ZERO: dict[str, dict[str, float]] = {"V1.3": {"Thunderstrike": 0.2050}}
+
+    # Per version, robots whose sensor streams are cropped to these UTC times instead of their GNSS track's span:
+    # V1.3 Thunderstrike from 15 s after takeoff, once its odometry's gravity estimate has settled, to landing
+    CROP_TIMES: dict[str, dict[str, tuple[str, str]]] = {"V1.3": {"Thunderstrike": ("1796327906.3", "1796328177.0")}}
+
+    # The ENU origin shared by every robot's ground truth is the median of this robot's first fixes, per version
+    # where it differs; V1.2 has no Thunderstrike track yet
+    GT_ORIGIN_ROBOT: str = "Thunderstrike"
+    GT_ORIGIN_ROBOT_BY_VERSION: dict[str, str] = {"V1.2": "Go2"}
+    GT_ORIGIN_NUM_FIXES: int = 10
+
+    # Both fixes around a GT lookup must be this close (s); covers the longest GPX gap (16 s, V1.0 Go2.gpx) with margin
+    GT_TIME_TOL: float = 20.0
+
+    # Half of each robot's camera period (seconds): Go2 ~14.6 Hz, Thunderstrike ~5.9 Hz
+    IMG_TIME_TOL: dict[str, float] = {"Go2": 0.05, "Thunderstrike": 0.1}
+
+    # Pose of the IMU in the camera optical frame: Go2 Kalibr (2026-11-10), Thunderstrike inverted D435i factory TF
+    T_OPT_TO_IMU: dict[str, np.ndarray] = {
+        "Go2": np.array([[-0.031351, -0.999300, -0.020418,  0.002295],
+                         [-0.072943,  0.022661, -0.997078,  0.076418],
+                         [ 0.996843, -0.029770, -0.073602, -0.406380],
+                         [ 0.0,       0.0,       0.0,       1.0     ]], dtype=np.float64),
+        "Thunderstrike": np.array([[ 0.000400, -0.999998, -0.001784, 0.014824],
+                                   [-0.005058,  0.001782, -0.999986, 0.000094],
+                                   [ 0.999987,  0.000409, -0.005057, 0.000190],
+                                   [ 0.0,       0.0,       0.0,      1.0     ]], dtype=np.float64),
+    }
+
+    # Pose of the IMU in the odometry child frame: Go2's base_link <- imu offset from the URDF, Thunderstrike none
+    T_O_TO_IMU: dict[str, np.ndarray] = {
+        "Go2": np.array([[1.0, 0.0, 0.0, -0.02557],
+                         [0.0, 1.0, 0.0,  0.0    ],
+                         [0.0, 0.0, 1.0,  0.04232],
+                         [0.0, 0.0, 0.0,  1.0    ]], dtype=np.float64),
+        "Thunderstrike": np.eye(4, dtype=np.float64),
+    }
+
+    # Pitch-up (deg) about the odometry child's y-axis to the level GT frame; Thunderstrike measured at hover
+    GTF_PITCH_UP_DEG: dict[str, float] = {"Go2": 0.0, "Thunderstrike": 18.6}
+
+    # Per version where it differs: V1.3 Thunderstrike's camera read 20.3 deg down at rest
+    GTF_PITCH_UP_DEG_BY_VERSION: dict[str, dict[str, float]] = {"V1.3": {"Thunderstrike": 20.0}}
+
+    # Go2 GPS antenna position in the camera optical frame: 14 in behind the camera (-z), 1 in along +y
+    GO2_GPS_IN_OPT: np.ndarray = np.array([0.0, 1.0 * 0.0254, -14.0 * 0.0254], dtype=np.float64)
+
+    # Per version where it differs: V1.3's antenna sits 1.5 in higher (-y), 0.5 in along -y
+    GO2_GPS_IN_OPT_BY_VERSION: dict[str, np.ndarray] = {
+        "V1.3": np.array([0.0, -0.5 * 0.0254, -14.0 * 0.0254], dtype=np.float64)}
+
+    # Rough Thunderstrike GPS position from its IMU in the levelled FLU frame: 1 ft back, 3.5 ft down
+    THUNDERSTRIKE_GPS_FROM_IMU: np.ndarray = np.array([-1.0 * 0.3048, 0.0, -3.5 * 0.3048], dtype=np.float64)
+
+    # Per version, Thunderstrike's GPS position from its camera instead, in the levelled FLU frame: V1.3's Here3+ is
+    # 0.2 m back and 0.18 m up
+    THUNDERSTRIKE_GPS_FROM_CAMERA_BY_VERSION: dict[str, np.ndarray] = {
+        "V1.3": np.array([-0.2, 0.0, 0.18], dtype=np.float64)}
+
+    # Up in each odometry world frame (None if already z-up); Thunderstrike's is its trajectory's thinnest axis
+    ODOM_WORLD_UP: dict[str, Optional[np.ndarray]] = {
+        "Go2": None,
+        "Thunderstrike": np.array([0.4864, 0.6402, 0.5946], dtype=np.float64),
+    }
+
+    # Per version where it differs: V1.3 Thunderstrike's odometry starts level but its gravity drifts about 18 deg in
+    # the first 15 s of flight; this is PX4's in-flight up in its odometry world
+    ODOM_WORLD_UP_BY_VERSION: dict[str, dict[str, np.ndarray]] = {
+        "V1.3": {"Thunderstrike": np.array([0.3105, 0.0406, 0.9497], dtype=np.float64)}}
+
+    # Per version, robots whose odometry is computed offline instead of read from the bag, by method: a TUM file of
+    # colour optical frame poses in a z-up world. V1.1 Thunderstrike flew after dark, which broke its onboard VIO.
+    RESULTS_ODOM_METHOD: dict[str, dict[str, str]] = {"V1.1": {"Thunderstrike": "DepthICP"}}
+
+    @staticmethod
+    def load_data(dataset_path: str, robot_names: list[str], use_lidar: bool, use_gt_odom: bool,
+                  skip_images: bool = False, skip_odom: bool = False,
+                  skip_ground_truth: bool = False) -> tuple[dict[str, DataParams], dict[str, PathData]]:
+        """Load the Constellation dataset using robotdataprocess.
+
+        Args:
+            dataset_path: Root directory for one dataset version (e.g. ".../Constellation_Dataset/V1.0").
+            robot_names: Robots to load data for.
+            use_lidar: Unsupported for this dataset; must be False.
+            use_gt_odom: Unsupported for this dataset (GPX has no orientation); must be False.
+            skip_images: Whether to skip loading RGB/depth imagery.
+            skip_odom: Whether to skip loading odometry.
+            skip_ground_truth: Whether to skip loading ground-truth poses.
+
+        Returns:
+            robot_data: {robot_name: DataParams} for each robot.
+            gt_pose_data: {robot_name: PathData} for each robot.
+        """
+        robot_data: dict[str, DataParams] = {}
+        gt_pose_data: dict[str, PathData] = {}
+        for robot in robot_names:
+            print(f"Loading data for {robot} from {ConstellationDataLoaderSLAM._bag_path(dataset_path, robot)}...")
+
+            # Calibration (see get_calibration) and the raw streams (see load_sensor_streams)
+            calibration: SensorCalibration = ConstellationDataLoaderSLAM.get_calibration(dataset_path, robot)
+            rgb, depth, _, odom = ConstellationDataLoaderSLAM.load_sensor_streams(
+                dataset_path, robot, use_lidar, use_gt_odom, skip_images=skip_images, skip_odom=skip_odom)
+
+            # Convert RGB to the encoding the mapper expects, then set both lookup tolerances (depth is aligned to RGB)
+            if rgb is not None:
+                img_time_tol: float = ConstellationDataLoaderSLAM.IMG_TIME_TOL[robot]
+                rgb.to_encoding(ImageData.ImageEncoding.BGR8)
+                rgb.set_lookup_params(SequentialDataLookupParams(time_tol=img_time_tol))
+                depth.set_lookup_params(SequentialDataLookupParams(time_tol=img_time_tol))
+
+            # Odometry poses interpolate (calibration.T_O_to_OPT post-multiplied onto them gives camera poses)
+            if odom is not None:
+                odom.set_lookup_params(SequentialDataLookupParams(interp=True, time_tol=10.0))
+
+            # Convert ground truth (see get_gt_pose)
+            if not skip_ground_truth:
+                gt_pose_data[robot] = ConstellationDataLoaderSLAM.get_gt_pose(dataset_path, robot)
+
+            # Create DataParams
+            robot_data[robot] = DataParams(
+                _img_data=rgb,
+                _depth_data=depth,
+                _pose_data=odom,
+                calibration=calibration,
+                dt=1/6,
+                _lidar_data=None,
+            )
+
+        return robot_data, gt_pose_data
+
+    @staticmethod
+    def get_calibration(dataset_path: str, robot: str) -> SensorCalibration:
+        """
+        Camera model and extrinsics for one Constellation robot. The camera model is read from the RGB camera_info
+        and also serves depth, which is aligned to colour; the extrinsics are composed from the class's measured
+        constants.
+
+        Args:
+            dataset_path: Root directory for one dataset version (e.g. ".../Constellation_Dataset/V1.0").
+            robot: Robot name (e.g. "Go2").
+        Returns:
+            SensorCalibration: The robot's calibration.
+        """
+        ConstellationDataLoaderSLAM._check_robot(robot)
+        cam_info: CameraData = CameraData.from_ros2_bag(ConstellationDataLoaderSLAM._bag_path(dataset_path, robot),
+                                                        f'/{robot}/camera_info')
+
+        # Odometry child frame -> optical through the IMU, then optical -> the level ground-truth frame at the antenna
+        T_O_to_OPT: np.ndarray = ConstellationDataLoaderSLAM._T_O_to_OPT(robot)
+        T_OPT_to_GTF: np.ndarray = (np.linalg.inv(T_O_to_OPT)
+                                    @ ConstellationDataLoaderSLAM._T_O_to_GTF(dataset_path, robot, T_O_to_OPT))
+
+        camera: CameraData = CameraData.from_K_mono('camera', cam_info.width, cam_info.height, cam_info.K, cam_info.D)
+        return SensorCalibration(_camera=camera, T_OPT_to_GTF=T_OPT_to_GTF, T_O_to_OPT=T_O_to_OPT)
+
+    @staticmethod
+    def get_gt_pose(dataset_path: str, robot: str) -> PathData:
+        """
+        Ground truth positions for one Constellation robot: its GNSS track in the ENU frame shared by every robot,
+        with identity orientations as GNSS records none.
+
+        Args:
+            dataset_path: Root directory for one dataset version (e.g. ".../Constellation_Dataset/V1.0").
+            robot: Robot name (e.g. "Go2").
+        Returns:
+            PathData: The robot's ground-truth trajectory, with its lookup params set.
+        """
+        ConstellationDataLoaderSLAM._check_robot(robot)
+        gnss_list, origin = ConstellationDataLoaderSLAM._load_gnss_and_origin(dataset_path, [robot])
+        gt_path: PathData = gnss_list[0].to_PathData('enu', origin)
+        gt_path.set_lookup_params(
+            SequentialDataLookupParams(interp=True, time_tol=ConstellationDataLoaderSLAM.GT_TIME_TOL))
+        return gt_path
+
+    @staticmethod
+    def load_sensor_streams(dataset_path: str, robot: str, use_lidar: bool, use_gt_odom: bool,
+                            skip_images: bool = False, skip_odom: bool = False) -> \
+                            tuple[Optional[ImageDataOnDisk], Optional[ImageDataOnDisk], None, Optional[OdometryData]]:
+        """
+        Raw robotdataprocess sensor streams for one Constellation robot, cropped to its GPX track's span so results
+        match whether or not ground truth is loaded. Odometry is the bag's, rotated into a z-up world frame where it is
+        not already one, or for robots in RESULTS_ODOM_METHOD the offline result in the odometry child frame.
+
+        Args:
+            dataset_path: Root directory for one dataset version (e.g. ".../Constellation_Dataset/V1.0").
+            robot: Robot name (e.g. "Go2").
+            use_lidar: Unsupported for this dataset; must be False.
+            use_gt_odom: Unsupported for this dataset (GPX has no orientation); must be False.
+            skip_images: Whether to skip loading RGB/depth; both are then None.
+            skip_odom: Whether to skip loading odometry; odom is then None.
+        Returns:
+            tuple: (rgb, depth, None, odom), with RGB in its on-disk RGB8 encoding.
+        """
+        ConstellationDataLoaderSLAM._check_robot(robot)
+        if use_lidar:
+            raise NotImplementedError("Dataloading for LiDAR modality not supported for Constellation Dataset!")
+        if use_gt_odom:
+            raise NotImplementedError("Constellation ground truth is GPX positions without orientation, so it cannot "
+                                      "replace odometry!")
+        bag_path: Path = ConstellationDataLoaderSLAM._bag_path(dataset_path, robot)
+        start, end = ConstellationDataLoaderSLAM._crop_times(dataset_path, robot)
+
+        # Load RGB and depth (lazy, read from the bag on access)
+        rgb: Optional[ImageDataOnDisk] = None
+        depth: Optional[ImageDataOnDisk] = None
+        if not skip_images:
+            rgb = ImageDataOnDisk.from_ros2_bag(bag_path, f'/{robot}/rgb')
+            assert rgb.encoding == ImageData.ImageEncoding.RGB8
+            rgb.crop_data(start, end)
+            depth = ImageDataOnDisk.from_ros2_bag(bag_path, f'/{robot}/depth')
+            assert depth.encoding == ImageData.ImageEncoding._16UC1
+            depth.crop_data(start, end)
+
+        # Load odometry: offline results moved from the optical to the odometry child frame, or the bag's odometry
+        # with its world frame rotated to be z-up where needed
+        odom: Optional[OdometryData] = None
+        if not skip_odom:
+            version: str = Path(dataset_path).name
+            method: Optional[str] = ConstellationDataLoaderSLAM.RESULTS_ODOM_METHOD.get(version, {}).get(robot)
+            if method is not None:
+                odom = OdometryData.from_tum(Path(dataset_path) / 'results' / method / robot / f'{version}.txt',
+                                             f'{robot}/odom', f'{robot}/{method}', CoordinateFrame.FLU)
+                odom.apply_transformation_right_side(np.linalg.inv(ConstellationDataLoaderSLAM._T_O_to_OPT(robot)))
+            else:
+                odom = OdometryData.from_ros2_bag(bag_path, f'/{robot}/odom', CoordinateFrame.FLU)
+                T_GW_to_W: Optional[np.ndarray] = ConstellationDataLoaderSLAM._T_GW_to_W(dataset_path, robot)
+                if T_GW_to_W is not None:
+                    odom.apply_transformation_left_side(T_GW_to_W)
+            odom.crop_data(start, end)
+        return rgb, depth, None, odom
+
+    @staticmethod
+    def get_path(dataset_ver: str, home_dir: str) -> Path:
+        """See DataLoaderSLAM.get_path."""
+        return Path(home_dir) / 'data' / "Constellation_Dataset" / dataset_ver
+
+    @staticmethod
+    def _check_robot(robot: str) -> None:
+        """Raises a ValueError if robot is not one of the dataset's robots."""
+        if robot not in ConstellationDataLoaderSLAM.ROBOTS:
+            raise ValueError(f"Unknown Constellation robot {robot!r}; expected one of "
+                             f"{ConstellationDataLoaderSLAM.ROBOTS}.")
+
+    @staticmethod
+    def _bag_path(dataset_path: str, robot: str) -> Path:
+        """The directory of one robot's ROS2 bag."""
+        return Path(dataset_path) / 'data' / robot
+
+    @staticmethod
+    def _load_gnss(dataset_path: str, robot: str) -> GNSSData:
+        """
+        One robot's GNSS track: for versions in PX4_GPS_HEIGHT_FILE its bag's PX4 GPS fixes with ellipsoid heights
+        rebuilt from its rangefinder (held at the first or last reading outside the CSV's span, when it is on the
+        ground), for versions in GNSS_LOG_FILE the chipset GPS fixes of its GnssLogger log (WGS-84 ellipsoid
+        altitudes), otherwise its GPX track with altitudes assumed above the EGM2008 geoid (iOS reports altitude above
+        sea level).
+
+        Args:
+            dataset_path: Root directory for one dataset version (e.g. ".../Constellation_Dataset/V1.0").
+            robot: Robot name (e.g. "Go2").
+        Returns:
+            GNSSData: The track's fixes.
+        """
+        version: str = Path(dataset_path).name
+        data_path: Path = Path(dataset_path) / 'data'
+        height_file: Optional[str] = ConstellationDataLoaderSLAM.PX4_GPS_HEIGHT_FILE.get(version, {}).get(robot)
+        if height_file is not None:
+            # The GPS's own altitudes are discarded, so their reference does not matter
+            gps: GNSSData = GNSSData.from_ros2_bag(ConstellationDataLoaderSLAM._bag_path(dataset_path, robot),
+                                                   f'/{robot}/gps', robot, data_path / 'msgs',
+                                                   GNSSData.AltitudeReference.UNKNOWN)
+            heights: np.ndarray = np.loadtxt(Path(dataset_path) / 'results' / 'robotdataprocess' / height_file,
+                                             delimiter=',', skiprows=1)
+            above_range_zero: np.ndarray = np.interp(dec_arr_to_float_arr(gps.timestamps), heights[:, 0],
+                                                     heights[:, 1])
+            altitudes: np.ndarray = (ConstellationDataLoaderSLAM.TAKEOFF_GROUND_ALT[version][robot]
+                                     + ConstellationDataLoaderSLAM.GPS_ABOVE_RANGE_ZERO[version][robot]
+                                     + above_range_zero)
+            lat_lon_alt: np.ndarray = gps.lat_lon_alt.copy()
+            lat_lon_alt[:, 2] = [Decimal(str(alt)) for alt in altitudes]
+            return GNSSData(robot, gps.timestamps, lat_lon_alt, GNSSData.AltitudeReference.ELLIPSOID, gps.fix,
+                            gps.sat)
+        log_file: Optional[str] = ConstellationDataLoaderSLAM.GNSS_LOG_FILE.get(version, {}).get(robot)
+        if log_file is not None:
+            return GNSSData.from_gnsslogger_txt(data_path / log_file, robot, 'GPS')
+        return GNSSData.from_gpx(Path(dataset_path) / 'data' / ConstellationDataLoaderSLAM.GPX_FILE[robot], robot,
+                                 GNSSData.AltitudeReference.GEOID_EGM2008)
+
+    @staticmethod
+    def _load_gnss_and_origin(dataset_path: str, robots: list[str]) -> tuple[list[GNSSData], np.ndarray]:
+        """
+        GNSS tracks of the given robots (see _load_gnss), and the latitude, longitude and altitude of the ENU frame
+        every robot's ground truth shares: the median of the origin robot's first fixes, as the very first fix can be
+        a startup outlier. Each track is loaded once, the origin robot's too, whether or not it is in robots.
+
+        Args:
+            dataset_path: Root directory for one dataset version (e.g. ".../Constellation_Dataset/V1.0").
+            robots: Robot names (e.g. ["Go2"]).
+        Returns:
+            tuple: (tracks in robots order, (3,) origin latitude (deg), longitude (deg) and altitude (m)).
+        """
+        origin_robot: str = ConstellationDataLoaderSLAM.GT_ORIGIN_ROBOT_BY_VERSION.get(
+            Path(dataset_path).name, ConstellationDataLoaderSLAM.GT_ORIGIN_ROBOT)
+        gnss_by_robot: dict[str, GNSSData] = {r: ConstellationDataLoaderSLAM._load_gnss(dataset_path, r)
+                                              for r in dict.fromkeys(robots + [origin_robot])}
+        first_fixes: np.ndarray = dec_arr_to_float_arr(
+            gnss_by_robot[origin_robot].lat_lon_alt[:ConstellationDataLoaderSLAM.GT_ORIGIN_NUM_FIXES])
+        return [gnss_by_robot[r] for r in robots], np.median(first_fixes, axis=0)
+
+    @staticmethod
+    def _crop_times(dataset_path: str, robot: str) -> tuple[Decimal, Decimal]:
+        """
+        The span to crop one robot's sensor streams to: its CROP_TIMES for the version, otherwise its GNSS track's span,
+        outside of which its ground truth cannot be queried.
+
+        Args:
+            dataset_path: Root directory for one dataset version (e.g. ".../Constellation_Dataset/V1.0").
+            robot: Robot name (e.g. "Go2").
+        Returns:
+            tuple: (start, end) absolute timestamps in seconds.
+        """
+        crop: Optional[tuple[str, str]] = ConstellationDataLoaderSLAM.CROP_TIMES.get(
+            Path(dataset_path).name, {}).get(robot)
+        if crop is not None:
+            return Decimal(crop[0]), Decimal(crop[1])
+        gnss: GNSSData = ConstellationDataLoaderSLAM._load_gnss(dataset_path, robot)
+        return Decimal(gnss.timestamps[0]), Decimal(gnss.timestamps[-1])
+
+    @staticmethod
+    def _T_O_to_OPT(robot: str) -> np.ndarray:
+        """
+        Pose of the colour optical frame in the odometry child frame, composed through the IMU.
+
+        Args:
+            robot: Robot name (e.g. "Go2").
+        Returns:
+            np.ndarray: 4x4 pose of the optical frame in the odometry child frame.
+        """
+        return (ConstellationDataLoaderSLAM.T_O_TO_IMU[robot]
+                @ np.linalg.inv(ConstellationDataLoaderSLAM.T_OPT_TO_IMU[robot]))
+
+    @staticmethod
+    def _T_O_to_GTF(dataset_path: str, robot: str, T_O_to_OPT: np.ndarray) -> np.ndarray:
+        """
+        Pose of the ground-truth frame in the odometry child frame (O, as in T_O_to_OPT): level FLU axes from the
+        version's GTF pitch, placed at the robot's GPS antenna.
+
+        Args:
+            dataset_path: Root directory for one dataset version (e.g. ".../Constellation_Dataset/V1.0").
+            robot: Robot name (e.g. "Go2").
+            T_O_to_OPT: Pose of the camera optical frame in the odometry child frame.
+        Returns:
+            np.ndarray: 4x4 pose of the ground-truth frame in the odometry child frame.
+        """
+        version: str = Path(dataset_path).name
+        pitch_up_deg: float = ConstellationDataLoaderSLAM.GTF_PITCH_UP_DEG_BY_VERSION.get(version, {}).get(
+            robot, ConstellationDataLoaderSLAM.GTF_PITCH_UP_DEG[robot])
+        R_O_to_GTF: np.ndarray = R.from_euler('y', -pitch_up_deg, degrees=True).as_matrix()
+        T_O_to_GTF: np.ndarray = np.eye(4)
+        T_O_to_GTF[:3, :3] = R_O_to_GTF
+
+        # Go2's antenna is measured in its camera's optical frame; Thunderstrike's along the level axes, from its
+        # camera where the version lists it, otherwise from its IMU
+        gps_from_camera: Optional[np.ndarray] = (
+            ConstellationDataLoaderSLAM.THUNDERSTRIKE_GPS_FROM_CAMERA_BY_VERSION.get(version))
+        if robot == "Go2":
+            gps_in_opt: np.ndarray = ConstellationDataLoaderSLAM.GO2_GPS_IN_OPT_BY_VERSION.get(
+                version, ConstellationDataLoaderSLAM.GO2_GPS_IN_OPT)
+            T_O_to_GTF[:3, 3] = (T_O_to_OPT @ np.append(gps_in_opt, 1.0))[:3]
+        elif gps_from_camera is not None:
+            T_O_to_GTF[:3, 3] = T_O_to_OPT[:3, 3] + R_O_to_GTF @ gps_from_camera
+        else:
+            T_O_to_GTF[:3, 3] = (ConstellationDataLoaderSLAM.T_O_TO_IMU[robot][:3, 3]
+                                 + R_O_to_GTF @ ConstellationDataLoaderSLAM.THUNDERSTRIKE_GPS_FROM_IMU)
+        return T_O_to_GTF
+
+    @staticmethod
+    def _T_GW_to_W(dataset_path: str, robot: str) -> Optional[np.ndarray]:
+        """
+        Pose of one robot's odometry world frame in a gravity-aligned world frame: the smallest rotation taking the
+        version's odometry world up onto +z, leaving yaw arbitrary.
+
+        Args:
+            dataset_path: Root directory for one dataset version (e.g. ".../Constellation_Dataset/V1.0").
+            robot: Robot name (e.g. "Thunderstrike").
+        Returns:
+            np.ndarray | None: 4x4 rotation, or None when the odometry world frame is already z-up.
+        """
+        up: Optional[np.ndarray] = ConstellationDataLoaderSLAM.ODOM_WORLD_UP_BY_VERSION.get(
+            Path(dataset_path).name, {}).get(robot, ConstellationDataLoaderSLAM.ODOM_WORLD_UP[robot])
+        if up is None:
+            return None
+
+        # Rotate about up x z by the angle between them
+        up = up / np.linalg.norm(up)
+        axis: np.ndarray = np.cross(up, np.array([0.0, 0.0, 1.0]))
+        angle: float = float(np.arctan2(np.linalg.norm(axis), up[2]))
+        T_GW_to_W: np.ndarray = np.eye(4)
+        T_GW_to_W[:3, :3] = R.from_rotvec(axis / np.linalg.norm(axis) * angle).as_matrix()
+        return T_GW_to_W

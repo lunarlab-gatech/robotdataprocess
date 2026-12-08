@@ -5,7 +5,7 @@ import numpy as np
 from pathlib import Path
 import pickle
 from robotdataprocess.data_types.Data import ROSMsgLibType
-from robotdataprocess.data_types.SequentialData import SequentialData
+from robotdataprocess.data_types.SequentialData.SequentialData import SequentialData
 import robotdataprocess.ros.Ros2BagWrapper as Ros2BagWrapperModule
 from robotdataprocess.ros.Ros2BagWrapper import Ros2BagWrapper
 from rosbags.interfaces import Qos, QosDurability, QosHistory, QosLiveliness, QosReliability, QosTime

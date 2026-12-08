@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from .Data import CoordinateFrame, ROSMsgLibType, TransformType
-from .SequentialData import SequentialData
+from .SequentialData.SequentialData import SequentialData
 import decimal
 from decimal import Decimal
 import json
+from ..utils.math_utils import xyz_quat_to_transform
 from ..utils.ModuleImporter import ModuleImporter
 import matplotlib.pyplot as plt
 import numpy as np
@@ -32,8 +33,8 @@ class TransformationData(SequentialData):
         self.frame = frame
 
     def _invalidate_cache(self):
-        """ Hook for subclasses to clear cached data after mutations. No-op in TransformationData. """
-        pass
+        """ Hook for subclasses to clear cached data after mutations. TransformationData adds no caches of its own. """
+        super()._invalidate_cache()
 
     def __eq__(self, other) -> bool:
         parent_result = super().__eq__(other)
@@ -383,10 +384,7 @@ class TransformationData(SequentialData):
         Returns:
             np.ndarray: A 4x4 matrix with rotation and translation.
         """
-        matrix = np.identity(4)
-        matrix[0:3, 0:3] = R.from_quat(self.orientation).as_matrix()
-        matrix[0:3, 3] = self.translation
-        return matrix
+        return xyz_quat_to_transform(self.translation, self.orientation)
 
     # =========================================================================
     # ======================== Visualization Methods===========================

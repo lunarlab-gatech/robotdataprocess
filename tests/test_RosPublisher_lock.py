@@ -8,7 +8,7 @@ import queue
 from rich.console import Console
 from rich.table import Table
 from robotdataprocess.data_types.Data import ROSMsgLibType
-from robotdataprocess.data_types.SequentialData import SequentialData
+from robotdataprocess.data_types.SequentialData.SequentialData import SequentialData
 import robotdataprocess.ros.RosPublisher as RosPublisher
 from robotdataprocess.ros.RosPublisher import _SingleDataPublisher
 from robotdataprocess.utils.ModuleImporter import ModuleImporter
