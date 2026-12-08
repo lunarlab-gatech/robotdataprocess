@@ -26,6 +26,7 @@ from .data_loading.SensorCalibration import CameraType, SensorCalibration
 from .data_loading.DataLoaderSLAM import DataLoaderSLAM
 from .data_loading.AirMuseumDataLoaderSLAM import AirMuseumDataLoaderSLAM
 from .data_loading.ConstellationDataLoaderSLAM import ConstellationDataLoaderSLAM
+from .data_loading.Go2DataLoaderSLAM import Go2DataLoaderSLAM
 from .data_loading.HerculesDataLoaderSLAM import HerculesDataLoaderSLAM
 from .data_loading.KimeraMultiDataLoaderSLAM import KimeraMultiDataLoaderSLAM
 
