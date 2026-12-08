@@ -570,9 +570,12 @@ class TestOdometryData(unittest.TestCase):
                             np.array([[1.0, 2.0, 3.0]]),
                             np.array([[0, 0, 0, 1]]),
                             CoordinateFrame.FLU)
-        existing_file = Path(__file__).absolute()
-        with self.assertRaises(ValueError):
-            odom.to_csv(existing_file)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            existing_file = Path(tmp_dir) / 'existing.csv'
+            existing_file.write_text('original contents\n')
+            with self.assertRaises(ValueError):
+                odom.to_csv(existing_file)
+            self.assertEqual(existing_file.read_text(), 'original contents\n')
 
     def test_from_tum(self):
         """

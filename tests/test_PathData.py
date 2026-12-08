@@ -1587,9 +1587,12 @@ class TestPathData(unittest.TestCase):
     def test_to_txt_file_existing_file_raises(self):
         """ to_txt_file should raise ValueError when the output file already exists. """
         path = self._make_path()
-        existing = Path(__file__).absolute()
-        with self.assertRaises(ValueError):
-            path.to_txt_file(existing)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            existing = Path(tmp_dir) / 'existing.txt'
+            existing.write_text('original contents\n')
+            with self.assertRaises(ValueError):
+                path.to_txt_file(existing)
+            self.assertEqual(existing.read_text(), 'original contents\n')
 
     def test_to_tum_format_and_round_trip(self):
         """
@@ -1623,9 +1626,12 @@ class TestPathData(unittest.TestCase):
     def test_to_tum_existing_file_raises(self):
         """ to_tum() should raise ValueError when the output file already exists. """
         path = self._make_path()
-        existing = Path(__file__).absolute()
-        with self.assertRaises(ValueError):
-            path.to_tum(existing)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            existing = Path(tmp_dir) / 'existing.tum'
+            existing.write_text('original contents\n')
+            with self.assertRaises(ValueError):
+                path.to_tum(existing)
+            self.assertEqual(existing.read_text(), 'original contents\n')
 
     def test_from_tum_round_trip(self):
         """
