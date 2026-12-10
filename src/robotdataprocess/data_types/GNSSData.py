@@ -194,6 +194,9 @@ class GNSSData(SequentialData):
         Raises:
             ValueError: If the file has no ``# Fix`` header line, the header lacks a needed column (as in older
                 GnssLogger versions), no Fix row has ``provider``, or one of those rows is missing a needed value.
+
+        Warning:
+            This function has not been human verified yet.
         """
 
         # Collect the Fix header and rows, keeping line numbers for error messages
@@ -256,6 +259,9 @@ class GNSSData(SequentialData):
         Raises:
             ValueError: If ``gnss_topic`` is not in the bag, a message has an RTK or extrapolated ``fix_type`` (which
                 ``GNSSData.FixType`` cannot represent), or no message has a UTC time.
+
+        Warning:
+            This function has not been human verified yet.
         """
 
         # Get the typestore with the SensorGps definition, ensuring the topic exists
