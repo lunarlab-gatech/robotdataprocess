@@ -140,6 +140,9 @@ def download_satellite_image(lat_lon: np.ndarray, origin_lat_lon: np.ndarray, ma
     Raises:
         ValueError: If no imagery covers the box (it only covers the U.S.), or any of it is from Alaska, or from
             Hawaii before 2017 or of unknown year.
+
+    Warning:
+        This function has not been human verified yet.
     """
     # Web Mercator is conformal and north-up, but stretches true meters by 1/cos(latitude)
     to_mercator: Transformer = Transformer.from_crs("EPSG:4326", "EPSG:3857", always_xy=True)
