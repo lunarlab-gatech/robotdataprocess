@@ -61,7 +61,7 @@ def main():
                                   [robot_name + ' GPS', robot_name + ' Odometry (Aligned)'], line_width=2.0,
                                   background_image_path=str(image_path), background_image_x_edge=x_edge_m,
                                   background_image_extent_offsets=center_m, label_suffixes=False,
-                                  exact_est_colors=True, background_image_attribution_fontsize=6)
+                                  exact_est_colors=True)
 
 if __name__ == "__main__":
     main()

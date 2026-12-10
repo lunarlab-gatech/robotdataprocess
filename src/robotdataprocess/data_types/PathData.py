@@ -699,7 +699,7 @@ class PathData(SequentialData):
                      title: str | None = None, lc_errors_vmax: float = 50.0,
                      yaw_rotation_deg: float = 0.0, label_suffixes: bool = True,
                      gt_linestyle: Union[str, Tuple] = "dotted", exact_est_colors: bool = False,
-                     background_image_attribution_fontsize: Union[float, None] = None, only_type1_fonts: bool = False,
+                     only_type1_fonts: bool = False,
                      figsize: Union[Tuple[float, float], None] = None, ylim_crop_fraction: float = 0.0,
                      legend_patches_above: bool = False, legend_rows: int = 1):
         """
@@ -747,8 +747,6 @@ class PathData(SequentialData):
                 ``(offset, (on, off, ...))`` dash tuple.
             exact_est_colors: If true, non-GT trajectories are drawn in exactly their colorList
                 color; otherwise at the fixed lightness of their color's palette. GT is unaffected.
-            background_image_attribution_fontsize: If provided, credits Esri at this font size, as
-                required for a background image from ``download_satellite_image``.
             only_type1_fonts: If true, a saved PDF embeds only Type 1 fonts, as papers require, by
                 typesetting all text with LaTeX in Helvetica through the save. With ``ax``, this
                 covers only the text drawn here.
@@ -819,8 +817,6 @@ class PathData(SequentialData):
             if background_image_path is not None:
                 visualization_utils.draw_background_image(axs, background_image_path, background_image_x_edge,
                                                             background_image_extent_offsets)
-                if background_image_attribution_fontsize is not None:
-                    visualization_utils.add_satellite_attribution(axs, background_image_attribution_fontsize)
 
             # Calculate trajectory bounds
             xy_list = [dec_arr_to_float_arr(path.positions[:, :2]) for path in dataList]

@@ -119,9 +119,14 @@ def compute_bounds_and_aspect(xy_list: List[np.ndarray], target_ar: float = 1.5)
 def download_satellite_image(lat_lon: np.ndarray, origin_lat_lon: np.ndarray, margin_m: float,
                              image_path: Path) -> Tuple[float, Tuple[float, float]]:
     """
-    Downloads Esri World Imagery covering ``lat_lon`` plus a margin, as a north-up PNG with square pixels, and
-    returns where it lies in the ENU frame centered at ``origin_lat_lon``. Figures using it must credit Esri, which
-    ``add_satellite_attribution`` does.
+    Downloads USGS National Map NAIP Plus orthoimagery covering ``lat_lon`` plus a margin, as a north-up PNG with
+    square pixels, and returns where it lies in the ENU frame centered at ``origin_lat_lon``. This imagery is free
+    and in the U.S. public domain, with credit requested but not required
+    (https://www.usgs.gov/faqs/what-are-terms-uselicensing-map-services-and-data-national-map,
+    https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits,
+    https://www.usgs.gov/faqs/are-usgs-reportspublications-copyrighted), except Alaska and pre-2017 Hawaii
+    orthoimagery, which are or were commercially licensed
+    (https://www.usgs.gov/faqs/are-usgs-topographic-maps-copyrighted).
 
     Args:
         lat_lon (np.ndarray): (N, 2) latitude and longitude (deg) of the points the image must cover.
@@ -132,6 +137,9 @@ def download_satellite_image(lat_lon: np.ndarray, origin_lat_lon: np.ndarray, ma
         Tuple[float, Tuple[float, float]]: The image's half-width (m) and its center (east, north) in meters, as
             expected by ``PathData.visualize_2D``'s ``background_image_x_edge`` and
             ``background_image_extent_offsets``.
+    Raises:
+        ValueError: If no imagery covers the box (it only covers the U.S.), or any of it is from Alaska, or from
+            Hawaii before 2017 or of unknown year.
     """
     # Web Mercator is conformal and north-up, but stretches true meters by 1/cos(latitude)
     to_mercator: Transformer = Transformer.from_crs("EPSG:4326", "EPSG:3857", always_xy=True)
@@ -140,18 +148,34 @@ def download_satellite_image(lat_lon: np.ndarray, origin_lat_lon: np.ndarray, ma
     meters_per_mercator: float = np.cos(np.radians(origin_lat_lon[0]))
     margin: float = margin_m / meters_per_mercator
     xmin, xmax, ymin, ymax = x.min() - margin, x.max() + margin, y.min() - margin, y.max() + margin
+    bbox: str = f'{xmin},{ymin},{xmax},{ymax}'
+    service_url: str = 'https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPPlus/ImageServer/'
+
+    # Check the source rasters under the box (Category 1; Category 2 are overviews) are covered and usable for free
+    query_params: dict = {'where': 'Category=1', 'geometry': bbox, 'geometryType': 'esriGeometryEnvelope',
+                          'inSR': 3857, 'spatialRel': 'esriSpatialRelIntersects', 'outFields': 'State,Year',
+                          'returnGeometry': 'false', 'f': 'json'}
+    with urllib.request.urlopen(service_url + 'query?' + urllib.parse.urlencode(query_params), timeout=60) as response:
+        rasters: List[dict] = [feature['attributes'] for feature in json.load(response)['features']]
+    if not rasters:
+        raise ValueError("No NAIP Plus imagery covers this area; it only covers the U.S.")
+    for raster in rasters:
+        if raster['State'] == 'AK':
+            raise ValueError("This area includes Alaska orthoimagery, which is commercially licensed.")
+        if raster['State'] == 'HI' and (raster['Year'] is None or raster['Year'] < 2017):
+            raise ValueError(f"This area includes Hawaii orthoimagery from {raster['Year']}, which may be "
+                             f"commercially licensed (Hawaii orthoimagery was until 2016).")
 
     # Request an image whose shape matches the box, at most 1600 px on its longer side, then use the extent the
-    # server actually returned. The server returns no image when asked for finer than its finest zoom level
-    # (0.149 Mercator m/px), so small boxes get fewer pixels instead
+    # server actually returned. Asking for finer than NAIP Plus's 0.3 m pixels only upsamples, so small boxes get
+    # fewer pixels instead
     resolution: float = max(xmax - xmin, ymax - ymin) / 1600
-    resolution = max(resolution, 0.15)
+    resolution = max(resolution, 0.3)
     width_px: int = round((xmax - xmin) / resolution)
     height_px: int = round((ymax - ymin) / resolution)
-    params: dict = {'bbox': f'{xmin},{ymin},{xmax},{ymax}', 'bboxSR': 3857, 'imageSR': 3857,
+    params: dict = {'bbox': bbox, 'bboxSR': 3857, 'imageSR': 3857,
                     'size': f'{width_px},{height_px}', 'format': 'png', 'f': 'json'}
-    url: str = ('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/export?'
-                + urllib.parse.urlencode(params))
+    url: str = service_url + 'exportImage?' + urllib.parse.urlencode(params)
     with urllib.request.urlopen(url, timeout=60) as response:
         result: dict = json.load(response)
     urllib.request.urlretrieve(result['href'], image_path)
@@ -161,17 +185,4 @@ def download_satellite_image(lat_lon: np.ndarray, origin_lat_lon: np.ndarray, ma
     center_m: Tuple[float, float] = (((extent['xmin'] + extent['xmax']) / 2 - x0) * meters_per_mercator,
                                      ((extent['ymin'] + extent['ymax']) / 2 - y0) * meters_per_mercator)
     return x_edge_m, center_m
-
-def add_satellite_attribution(ax: plt.Axes, fontsize: float) -> None:
-    """
-    Credits Esri for imagery from ``download_satellite_image``, in white on a translucent black box in the axes'
-    bottom-left corner.
-
-    Args:
-        ax (plt.Axes): The axes showing the imagery.
-        fontsize (float): Font size of the credit, in points.
-    """
-    ax.text(0.01, 0.01, "Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community",
-            transform=ax.transAxes, fontsize=fontsize, color='white',
-            bbox={'facecolor': 'black', 'alpha': 0.5, 'edgecolor': 'none', 'pad': 1})
 

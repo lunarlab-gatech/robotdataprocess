@@ -24,7 +24,7 @@ def main():
         PathData.visualize_2D([dog_path, drone_path], [False, False], ['#1f77b4', '#ff7f0e'], ['Dog', 'Drone'],
                               line_width=2.0, background_image_path=str(image_path), background_image_x_edge=x_edge_m,
                               background_image_extent_offsets=center_m, label_suffixes=False,
-                              exact_est_colors=True, background_image_attribution_fontsize=6)
+                              exact_est_colors=True)
 
     dog_path.visualize_3D([drone_path], ['Dog', 'Drone'])
 

@@ -73,8 +73,7 @@ def main():
         PathData.visualize_2D(plot_est_data_lst, [False, False], robot_colors, robot_labels,
                               save_path=str(figures_dir / f'traj_drone_start_anchored_{method}.pdf'), line_width=2.0,
                               background_image_path=str(image_path), background_image_x_edge=x_edge_m,
-                              background_image_extent_offsets=center_m, label_suffixes=False, exact_est_colors=True,
-                              background_image_attribution_fontsize=6)
+                              background_image_extent_offsets=center_m, label_suffixes=False, exact_est_colors=True)
 
         # Turn the clean figure's image and trajectories together about the image center; PIL's positive angle and
         # a positive ENU yaw are both counter-clockwise
@@ -96,7 +95,7 @@ def main():
                               google_maps_scale_bar=True, google_maps_scale_bar_loc="top-right",
                               background_image_path=str(rotated_image_path), background_image_x_edge=x_edge_m,
                               background_image_extent_offsets=center_m, label_suffixes=False, exact_est_colors=True,
-                              background_image_attribution_fontsize=12, only_type1_fonts=True, figsize=(9.0, 6.0),
+                              only_type1_fonts=True, figsize=(9.0, 6.0),
                               ylim_crop_fraction=0.15, legend_patches_above=True)
 
 if __name__ == "__main__":
