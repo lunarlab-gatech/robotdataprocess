@@ -20,4 +20,5 @@ $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recomme
     dvipng \
     ghostscript \
     texlive-fonts-recommended \
-    texlive-latex-base
+    texlive-latex-base \
+    texlive-latex-extra

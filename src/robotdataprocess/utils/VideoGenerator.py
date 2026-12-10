@@ -136,7 +136,8 @@ class VideoGenerator:
                 prev_out_time_sec = 0.0
                 for line in process.stdout:
                     key, _, value = line.strip().partition('=')
-                    if key == "out_time_ms":
+                    # Newer ffmpeg reports "N/A" before a time is known; the bar then stays put
+                    if key == "out_time_ms" and value != "N/A":
                         out_time_sec = min(int(value) / 1_000_000, duration_sec)
                         pbar.update(out_time_sec - prev_out_time_sec)
                         prev_out_time_sec = out_time_sec
