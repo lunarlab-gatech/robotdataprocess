@@ -12,7 +12,7 @@ from ..ros.Ros2BagWrapper import Ros2BagWrapper
 from rosbags.rosbag2 import Reader as Reader2
 # from rosbags.typesys import Stores, get_typestore
 from rosbags.typesys.store import Typestore
-from .SequentialData import SequentialData
+from .SequentialData.SequentialData import SequentialData
 from ..utils.time_utils import iso8601_utc_to_decimal
 # import tqdm
 from typeguard import typechecked
@@ -85,8 +85,8 @@ class GNSSData(SequentialData):
             raise ValueError("Lengths of timestamp, lat_lon_alt, fix, and sat arrays are not equal!")
 
     def _invalidate_cache(self):
-        """ Hook for subclasses to clear cached data after mutations. No-op in GNSSData. """
-        pass
+        """ Hook for subclasses to clear cached data after mutations. GNSSData adds no caches of its own. """
+        super()._invalidate_cache()
 
     def __eq__(self, other) -> bool:
         parent_result = super().__eq__(other)

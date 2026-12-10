@@ -4,6 +4,8 @@ from decimal import Decimal
 import numpy as np
 import os
 from pathlib import Path
+from robotdataprocess import NoDataNearTimeException, SequentialDataLookupParams
+from robotdataprocess.data_types.ImageData.ImageData import ImageData
 from robotdataprocess.data_types.ImageData.ImageDataInMemory import ImageDataInMemory
 from robotdataprocess.ros.Ros2BagWrapper import Ros2BagWrapper
 from rosbags.rosbag2 import Reader as Reader2
@@ -403,6 +405,40 @@ class TestImageDataInMemory(unittest.TestCase):
         self.assertNotEqual(data, data_diff_len)
 
 
+
+
+
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
+class TestImageDataInMemoryLookup(unittest.TestCase):
+    """ img(t) returns the nearest image like robotdatapy's raw ImgData.img (ties to the later frame). """
+
+    def setUp(self):
+        self.images = np.arange(5 * 2 * 3, dtype=np.uint8).reshape(5, 2, 3)
+        self.data = ImageDataInMemory('cam', [0.0, 0.25, 0.5, 1.0, 2.0], 2, 3, ImageData.ImageEncoding.Mono8,
+                                      self.images)
+
+    def test_nearest_image_and_tolerance(self):
+        """ Default 0.1 s tolerance: nearest frame within it, NoDataNearTimeException beyond it. """
+        np.testing.assert_array_equal(self.data.img(0.3), self.images[1])
+        self.assertEqual(self.data.img(0.3).dtype, np.uint8)
+        with self.assertRaises(NoDataNearTimeException) as ctx:
+            self.data.img(1.37)
+        self.assertEqual(str(ctx.exception), "Desired time: 1.37. Closest time: 1.0")
+
+    def test_ties_go_to_later_frame_and_interp_is_ignored(self):
+        """ An exact midpoint takes the later frame, even when the params ask to interpolate. """
+        self.data.set_lookup_params(SequentialDataLookupParams(interp=True, time_tol=1.0))
+        np.testing.assert_array_equal(self.data.img(0.125), self.images[1])
+        np.testing.assert_array_equal(self.data.img(0.75), self.images[3])
+        self.assertEqual(self.data.nearest_time(0.75), 1.0)
+        np.testing.assert_array_equal(self.data.img(0.95, causal=True, time_tol=0.6), self.images[2])
+
+    def test_per_call_overrides(self):
+        """ time_tol and causal can be overridden for a single call. """
+        np.testing.assert_array_equal(self.data.img(1.37, time_tol=0.5), self.images[3])
+        np.testing.assert_array_equal(self.data.img(0.95, causal=True, time_tol=0.6), self.images[2])
+        with self.assertRaises(NoDataNearTimeException):
+            self.data.img(1.37)
 
 
 if __name__ == "__main__":

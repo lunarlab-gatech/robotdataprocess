@@ -1,6 +1,6 @@
 from ..utils.conversion_utils import col_to_dec_arr, dec_arr_to_float_arr
 from .Data import CoordinateFrame, ROSMsgLibType
-from .SequentialData import SequentialData
+from .SequentialData.SequentialData import SequentialData
 import decimal
 from decimal import Decimal
 from ..utils.ModuleImporter import ModuleImporter
@@ -62,8 +62,8 @@ class ImuData(SequentialData):
             raise ValueError("Lengths of timestamp, lin_acc, ang_vel, and orientation arrays are not equal!")
 
     def _invalidate_cache(self):
-        """ Hook for subclasses to clear cached data after mutations. No-op in ImuData. """
-        pass
+        """ Hook for subclasses to clear cached data after mutations. ImuData adds no caches of its own. """
+        super()._invalidate_cache()
 
     def __eq__(self, other) -> bool:
         parent_result = super().__eq__(other)

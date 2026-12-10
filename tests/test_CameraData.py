@@ -1,3 +1,4 @@
+import cv2
 import matplotlib
 matplotlib.use('Agg')
 from decimal import Decimal
@@ -610,6 +611,101 @@ class TestCameraData(unittest.TestCase):
             frame_id=self.FRAME_ID, width=self.WIDTH, height=self.HEIGHT,
             fx=self.FX + 10, fy=self.FY, cx=self.CX, cy=self.CY, timeshift_cam_imu=0.1, D=self.D)
         self.assertNotEqual(cam, cam_diff_K)
+
+
+
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
+class TestCameraDataIntrinsicsAccess(unittest.TestCase):
+    """ fx/fy/cx/cy read K; from_user_mono's K is bitwise the K robotdatapy built from a flat 9-list. """
+
+    def test_fx_fy_cx_cy(self):
+        """ Each property is the matching K entry as np.float64, and follows K. """
+        cam = CameraData.from_user_mono('cam', 640, 480, 525.5, 524.25, 319.75, 241.5)
+        self.assertEqual((cam.fx, cam.fy, cam.cx, cam.cy), (525.5, 524.25, 319.75, 241.5))
+        for value in (cam.fx, cam.fy, cam.cx, cam.cy):
+            self.assertIs(type(value), np.float64)
+        cam.K[0, 2] = 100.0
+        self.assertEqual(cam.cx, 100.0)
+        with self.assertRaises(AttributeError):
+            cam.fx = 1.0
+
+    def test_from_user_mono_K_matches_flat_list_K(self):
+        """ np.array(K9).reshape((3, 3)) of a zero-skew float list equals from_user_mono's K byte for byte. """
+        k_flat = [525.5, 0.0, 319.75, 0.0, 524.25, 241.5, 0.0, 0.0, 1.0]
+        list_K = np.array(k_flat).reshape((3, 3))
+        for D in (None, [0.0, 0.0, 0.0, 0.0], np.zeros(5), np.zeros(8), [], [-0.28, 0.07, 0.0002, 0.00002, 0.0]):
+            with self.subTest(D=D):
+                cam = CameraData.from_user_mono('cam', 640, 480, k_flat[0], k_flat[4], k_flat[2], k_flat[5], D=D)
+                self.assertEqual(cam.K.tobytes(), list_K.tobytes())
+                self.assertEqual(cam.K.dtype, list_K.dtype)
+
+    def test_from_user_mono_rejects_unsupported_distortion_lengths(self):
+        """ cv2 rejects 1-3 distortion coefficients, so such cameras cannot be built. """
+        with self.assertRaises(cv2.error):
+            CameraData.from_user_mono('cam', 640, 480, 525.5, 524.25, 319.75, 241.5, D=[0.0, 0.0, 0.0])
+
+
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
+class TestCameraDataFromKMono(unittest.TestCase):
+    """ from_K_mono builds the CameraData of K's focal lengths and principal point, D and size. """
+
+    def test_flat_and_square_K(self) -> None:
+        K_3x3: np.ndarray = np.array([[400.0, 0.0, 320.0], [0.0, 410.0, 240.0], [0.0, 0.0, 1.0]])
+        for name, K in (('flat list', K_3x3.flatten().tolist()), ('3x3 array', K_3x3)):
+            with self.subTest(K=name):
+                camera = CameraData.from_K_mono('camera', 640, 480, K, [0.1, 0.2, 0.0, 0.0])
+                np.testing.assert_array_equal(camera.K, K_3x3)
+                self.assertEqual(camera.K.shape, (3, 3))
+                np.testing.assert_array_equal(camera.D, np.array([0.1, 0.2, 0.0, 0.0]))
+                self.assertEqual((camera.width, camera.height), (640, 480))
+
+    def test_integer_model_becomes_float_with_equal_values(self) -> None:
+        # Hercules' class constants are ints; numpy ints for the size are what camera_info readers can give
+        camera: CameraData = CameraData.from_K_mono('camera', np.int64(752), np.int64(480),
+                                                    [376, 0, 375, 0, 377, 240, 0, 0, 1], [0, 0, 0, 0])
+        self.assertIsInstance(camera, CameraData)
+        np.testing.assert_array_equal(camera.K, [[376.0, 0.0, 375.0], [0.0, 377.0, 240.0], [0.0, 0.0, 1.0]])
+        self.assertEqual(camera.K.dtype, np.float64)
+        self.assertEqual((camera.fx, camera.fy, camera.cx, camera.cy), (376.0, 377.0, 375.0, 240.0))
+        np.testing.assert_array_equal(camera.D, np.zeros(4))
+        self.assertEqual(camera.D.dtype, np.float64)
+        self.assertEqual((camera.width, camera.height), (752, 480))
+        self.assertIs(type(camera.width), int)
+        self.assertIs(type(camera.height), int)
+
+    def test_empty_distortion(self) -> None:
+        camera: CameraData = CameraData.from_K_mono('camera', 640, 480,
+                                                    [400.0, 0.0, 320.0, 0.0, 410.0, 240.0, 0.0, 0.0, 1.0], [])
+        self.assertEqual(camera.D.shape, (0,))
+
+    def test_skew_or_projective_last_row_raises(self) -> None:
+        # CameraData keeps only fx, fy, cx and cy, so any other non-zero entry would be silently dropped
+        for index in (1, 3, 6, 7):
+            with self.subTest(index=index):
+                K: list = [400.0, 0.0, 320.0, 0.0, 410.0, 240.0, 0.0, 0.0, 1.0]
+                K[index] = 0.5
+                with self.assertRaisesRegex(ValueError, "zero skew and a last row of"):
+                    CameraData.from_K_mono('camera', 640, 480, K, [0.0] * 4)
+        K = [400.0, 0.0, 320.0, 0.0, 410.0, 240.0, 0.0, 0.0, 2.0]
+        with self.assertRaisesRegex(ValueError, "zero skew and a last row of"):
+            CameraData.from_K_mono('camera', 640, 480, K, [0.0] * 4)
+
+    def test_equals_from_user_mono(self) -> None:
+        """ Every field (frame_id, R, P, models, timeshift) is from_user_mono's for K's entries and D. """
+        D: np.ndarray = np.array([-0.05777877, 0.07112837, 0.00023892, 0.00063587, -0.02272155])
+        camera: CameraData = CameraData.from_K_mono('cam_left', 640, 480,
+                                                    np.array([[605.5, 0.0, 324.25], [0.0, 604.75, 246.5],
+                                                              [0.0, 0.0, 1.0]]), D)
+        expected: CameraData = CameraData.from_user_mono('cam_left', 640, 480, 605.5, 604.75, 324.25, 246.5, D=D)
+        self.assertEqual(camera.frame_id, 'cam_left')
+        self.assertEqual(camera, expected)
+        for name in ('K', 'D', 'R', 'P'):
+            with self.subTest(field=name):
+                self.assertEqual(getattr(camera, name).tobytes(), getattr(expected, name).tobytes())
+
+    def test_K_of_wrong_size_raises(self) -> None:
+        with self.assertRaises(ValueError):
+            CameraData.from_K_mono('camera', 640, 480, [400.0, 0.0, 320.0, 0.0, 410.0, 240.0, 0.0, 0.0], [])
 
 
 if __name__ == "__main__":

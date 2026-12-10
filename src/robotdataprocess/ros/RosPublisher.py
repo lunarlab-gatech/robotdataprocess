@@ -1,5 +1,5 @@
 from ..data_types.Data import ROSMsgLibType
-from ..data_types.SequentialData import SequentialData
+from ..data_types.SequentialData.SequentialData import SequentialData
 from ..data_types.ImageData.ImageData import ImageData
 from ..utils.ModuleImporter import ModuleImporter
 from enum import Enum

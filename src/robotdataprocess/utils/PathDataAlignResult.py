@@ -1,5 +1,5 @@
 from typeguard import typechecked
-from typing import Optional
+from typing import Dict, Optional
 
 @typechecked
 class TrajErrorStatistics:
@@ -92,3 +92,27 @@ class PathDataAlignResult:
     def __init__(self, APE: PoseRelationErrors, RPE: PoseRelationErrors):
         self.APE = APE
         self.RPE = RPE
+
+    def to_dict(self) -> Dict[str, Dict[str, Dict[str, float]]]:
+        """
+        Returns the metrics as nested ``{metric: {relation: {statistic: value}}}`` dicts, keyed and ordered by
+        attribute declaration (e.g. ``['APE']['translation_part']['rmse']``). Relations left unset (None) are
+        omitted, and statistic values are returned as stored (no conversion).
+
+        Returns:
+            Dict[str, Dict[str, Dict[str, float]]]: The nested metrics dictionary.
+        """
+        result: Dict[str, Dict[str, Dict[str, float]]] = {}
+        for metric_name in PathDataAlignResult.__annotations__:
+            relations: PoseRelationErrors = getattr(self, metric_name)
+            metric_dict: Dict[str, Dict[str, float]] = {}
+            for relation_name in PoseRelationErrors.__annotations__:
+                stats: Optional[TrajErrorStatistics] = getattr(relations, relation_name)
+                if stats is None:
+                    continue
+                stats_dict: Dict[str, float] = {}
+                for stat_name in TrajErrorStatistics.__annotations__:
+                    stats_dict[stat_name] = getattr(stats, stat_name)
+                metric_dict[relation_name] = stats_dict
+            result[metric_name] = metric_dict
+        return result

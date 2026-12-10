@@ -2,7 +2,7 @@ from __future__ import annotations
 from ...utils.conversion_utils import col_to_dec_arr
 from ..CameraData import CameraData
 from .ImageData import ImageData
-from ..SequentialData import SequentialData
+from ..SequentialData.SequentialData import SequentialData
 import cv2
 import copy
 from decimal import Decimal
@@ -231,8 +231,8 @@ class ImageDataOnDisk(ImageData):
             self.images.close()
 
     def _invalidate_cache(self):
-        """ Hook for subclasses to clear cached data after mutations. No-op in ImageDataOnDisk. """
-        pass
+        """ Hook for subclasses to clear cached data after mutations. ImageDataOnDisk adds no caches of its own. """
+        super()._invalidate_cache()
 
     # =========================================================================
     # ====================== Encoding Transformations =========================

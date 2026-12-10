@@ -1,8 +1,17 @@
 import numpy as np
 import os
+from robotdataprocess import NoDataNearTimeException
 from robotdataprocess.utils import math_utils
 from scipy.spatial import ConvexHull, QhullError
+from scipy.spatial.transform import Rotation as R
+from scipy.spatial.transform import Slerp
 import unittest
+
+# Robotdatapy-generated golden inputs/outputs (robotdatapy 1.0.3, numpy 1.24.4, scipy 1.13.1)
+T_GOLD = np.array([[0.36, 0.48, -0.8, 1.5], [-0.8, 0.6, 0.0, -2.25], [0.48, 0.64, 0.6, 0.125], [0.0, 0.0, 0.0, 1.0]])
+K_GOLD = np.array([[525.5, 0.0, 319.75], [0.0, 524.25, 241.5], [0.0, 0.0, 1.0]])
+X_GOLD = np.array([[0.3, -0.2, 2.5], [-1.1, 0.4, 3.75], [0.05, 0.07, 0.9]])
+PIX_GOLD = np.array([[382.81, 199.56], [165.60333333333332, 297.42], [348.94444444444446, 282.27500000000003]])
 
 @unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestNearestIndex(unittest.TestCase):
@@ -138,6 +147,254 @@ class TestMaxPairwiseDistance(unittest.TestCase):
         for n in (0, 1):
             with self.subTest(n=n), self.assertRaises(ValueError):
                 math_utils.max_pairwise_distance(np.zeros((n, 3)))
+
+
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
+class TestNearestIndexOptions(unittest.TestCase):
+    """ The opt-in tie-break direction and tolerance of nearest_index (robotdatapy's single-index rule). """
+
+    def test_ties_to_later_scalar_and_array(self):
+        """ Exact midpoints go to the later sample with ties_to_later, the earlier one by default. """
+        ts = [0.0, 0.25, 0.5, 1.0, 2.0]
+        queries = np.array([0.125, 0.75, 1.5, -1.0, 3.0, 0.3, 0.5])
+        np.testing.assert_array_equal(math_utils.nearest_index(ts, queries, ties_to_later=True), [1, 3, 4, 0, 4, 1, 2])
+        np.testing.assert_array_equal(math_utils.nearest_index(ts, queries), [0, 2, 3, 0, 4, 1, 2])
+        self.assertEqual(math_utils.nearest_index([0.0, 1.0], 0.5, ties_to_later=True), 1)
+        self.assertIs(type(math_utils.nearest_index([0.0, 1.0], 0.5, ties_to_later=True)), int)
+
+    def test_ties_to_later_duplicates(self):
+        """ Duplicated samples: an exact hit takes the first duplicate, a query past the end the last one. """
+        ts = [0.0, 1.0, 1.0, 2.0, 2.0]
+        self.assertEqual(math_utils.nearest_index(ts, 1.0, ties_to_later=True), 1)
+        self.assertEqual(math_utils.nearest_index(ts, 0.5, ties_to_later=True), 1)
+        self.assertEqual(math_utils.nearest_index(ts, 1.5, ties_to_later=True), 3)
+        self.assertEqual(math_utils.nearest_index(ts, 9.0, ties_to_later=True), 4)
+        self.assertEqual(math_utils.nearest_index(ts, 9.0), 3)
+
+    def test_tolerance_strict_boundary(self):
+        """ A nearest sample exactly time_tol away passes; one ulp further raises with the query and nearest time. """
+        ts = [0.0, 1.0, 2.0, 4.0]
+        self.assertEqual(math_utils.nearest_index(ts, -0.5, tolerance=0.5), 0)
+        self.assertEqual(math_utils.nearest_index(ts, 4.5, tolerance=0.5), 3)
+        with self.assertRaises(NoDataNearTimeException) as ctx:
+            math_utils.nearest_index(ts, -0.5000000000000001, tolerance=0.5)
+        self.assertEqual(str(ctx.exception), "Desired time: -0.5000000000000001. Closest time: 0.0")
+        self.assertIs(type(ctx.exception.t_desired), float)
+        self.assertIs(type(ctx.exception.t_closest), np.float64)
+        with self.assertRaises(NoDataNearTimeException) as ctx:
+            math_utils.nearest_index(ts, 3.0, tolerance=0.5, ties_to_later=True)
+        self.assertEqual((ctx.exception.t_desired, ctx.exception.t_closest), (3.0, 4.0))
+
+    def test_tolerance_array_reports_first_offender(self):
+        """ For array queries the first query whose nearest sample is out of tolerance is reported. """
+        ts = np.array([0.0, 1.0, 2.0])
+        np.testing.assert_array_equal(math_utils.nearest_index(ts, np.array([0.1, 1.95]), tolerance=0.1), [0, 2])
+        with self.assertRaises(NoDataNearTimeException) as ctx:
+            math_utils.nearest_index(ts, np.array([0.1, 0.6, 2.9]), tolerance=0.1)
+        self.assertEqual((ctx.exception.t_desired, ctx.exception.t_closest), (0.6, 1.0))
+
+    def test_no_tolerance_never_raises(self):
+        """ Without a tolerance, far queries still clamp. """
+        self.assertEqual(math_utils.nearest_index([0.0, 1.0], 1e9, ties_to_later=True), 1)
+
+
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
+class TestInterpolatePositions(unittest.TestCase):
+    """ interpolate_positions (np.interp by default) and its opt-in p0 + (p1-p0)*(t-t0)/(t1-t0) operation order. """
+
+    TS = np.array([1700000000.72, 1700000001.3])
+    POS = np.array([[3.3, -1.1, -0.2], [2.7, 0.4, -1.3]])
+
+    def test_lerp_from_start_matches_golden_where_np_interp_differs(self):
+        """ At this query robotdatapy's formula and np.interp disagree in the last bit; the option matches the golden. """
+        target = np.array([1700000001.0])
+        golden = np.array([[3.0103448190813813, -0.37586204770345333, -0.731034498350801]])
+        lerp = math_utils.interpolate_positions(self.TS, self.POS, target, lerp_from_start=True)
+        np.testing.assert_array_equal(lerp, golden)
+        self.assertFalse(np.array_equal(math_utils.interpolate_positions(self.TS, self.POS, target), golden))
+
+    def test_default_matches_interpolate_poses(self):
+        """ The default is exactly the positions interpolate_poses returns. """
+        ts = np.array([0.0, 1.0, 3.0])
+        pos = np.array([[0.0, 0.0, 0.0], [2.0, -1.0, 4.0], [2.0, 5.0, 4.0]])
+        quat = np.array([[0.0, 0.0, 0.0, 1.0]] * 3)
+        target = np.array([0.0, 0.25, 1.0, 2.5, 3.0])
+        expected, _ = math_utils.interpolate_poses(ts, pos, quat, target)
+        np.testing.assert_array_equal(math_utils.interpolate_positions(ts, pos, target), expected)
+
+    def test_lerp_from_start_multi_segment(self):
+        """ Each query uses the segment starting at the last knot <= t; the final knot uses the last segment. """
+        ts = np.array([0.0, 0.3, 1.0])
+        pos = np.array([[0.1, 0.2, 0.3], [0.7, -0.1, 0.9], [1.3, 0.4, -0.6]])
+        target = np.array([0.0, 0.1, 0.3, 0.65, 1.0])
+        out = math_utils.interpolate_positions(ts, pos, target, lerp_from_start=True)
+        segments = [0, 0, 1, 1, 1]
+        for k in range(len(target)):
+            i = segments[k]
+            expected = pos[i] + (pos[i + 1] - pos[i]) * (target[k] - ts[i]) / (ts[i + 1] - ts[i])
+            np.testing.assert_array_equal(out[k], expected)
+
+    def test_errors(self):
+        """ Empty and out-of-range targets raise as interpolate_poses does; the lerp needs two knots. """
+        with self.assertRaisesRegex(ValueError, "target_ts must not be empty."):
+            math_utils.interpolate_positions(self.TS, self.POS, np.array([]), lerp_from_start=True)
+        with self.assertRaisesRegex(ValueError, "are outside source range"):
+            math_utils.interpolate_positions(self.TS, self.POS, np.array([1700000002.0]))
+        with self.assertRaisesRegex(ValueError, "needs at least 2 source timestamps"):
+            math_utils.interpolate_positions(self.TS[:1], self.POS[:1], self.TS[:1], lerp_from_start=True)
+
+    def test_interpolate_poses_forwards_option(self):
+        """ interpolate_poses passes lerp_from_start through to its positions. """
+        quat = np.array([[0.0, 0.0, 0.38268343236508984, 0.9238795325112867], [-0.3, 0.1, 0.5, 0.7]])
+        pos, _ = math_utils.interpolate_poses(self.TS, self.POS, quat, np.array([1700000001.0]), lerp_from_start=True)
+        np.testing.assert_array_equal(pos, [[3.0103448190813813, -0.37586204770345333, -0.731034498350801]])
+
+    def test_duplicate_knots_give_nan_then_slerp_raises(self):
+        """ Equal knot times: the lerp divides 0/0 (nan, RuntimeWarning) and the Slerp then raises ValueError. """
+        ts = np.array([1.0, 1.0])
+        pos = np.array([[1.9, -2.0, 0.3], [3.3, -1.1, -0.2]])
+        with self.assertWarns(RuntimeWarning):
+            out = math_utils.interpolate_positions(ts, pos, np.array([1.0]), lerp_from_start=True)
+        self.assertTrue(np.all(np.isnan(out)))
+        with self.assertRaisesRegex(ValueError, "Times must be in strictly increasing order."):
+            with self.assertWarns(RuntimeWarning):
+                math_utils.interpolate_poses(ts, pos, np.array([[0.0, 0.0, 0.0, 1.0]] * 2), np.array([1.0]),
+                                             lerp_from_start=True)
+
+
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
+class TestTransformHelpers(unittest.TestCase):
+    """ transform / xyz-quat / xyz-rpy / pixel helpers, bitwise equal to robotdatapy's goldens. """
+
+    def test_transform_single_vectors_ignore_axis(self):
+        """ 2- or 3-element inputs of any shape take the single-vector path and keep their shape. """
+        golden3 = [-1.8000000000000003, -4.45, 1.2249999999999999]
+        cases = [(np.array([1.1, -2.2, 3.3]), 0, golden3), (np.array([[1.1], [-2.2], [3.3]]), 0, [[v] for v in golden3]),
+                 (np.array([[1.1, -2.2, 3.3]]), 1, [golden3]), (np.array([0.7, -0.4]), 0, [1.56, -3.0500000000000003])]
+        for vec, axis, expected in cases:
+            out = math_utils.transform(T_GOLD, vec, axis=axis)
+            self.assertEqual(out.shape, vec.shape)
+            self.assertEqual(out.dtype, np.float64)
+            np.testing.assert_array_equal(out, expected)
+
+    def test_transform_point_sets(self):
+        """ (N,3) with axis 0 returns a transposed (non C-contiguous) view; (3,N) with axis 1 is returned as is. """
+        pts = np.array([[1.1, -2.2, 3.3], [0.5, 0.25, -7.0], [9.0, 1.0, 2.0], [-1.0, -1.5, 0.3]])
+        golden = [[-1.8000000000000003, -4.45, 1.2249999999999996], [7.4, -2.5, -3.6750000000000003],
+                  [3.6199999999999997, -8.850000000000001, 6.285], [0.17999999999999994, -2.3499999999999996, -1.135]]
+        out0 = math_utils.transform(T_GOLD, pts)
+        np.testing.assert_allclose(out0, golden, rtol=1e-12, atol=1e-12)
+        self.assertFalse(out0.flags['C_CONTIGUOUS'])
+        out1 = math_utils.transform(T_GOLD, pts.T, axis=1)
+        np.testing.assert_allclose(out1, np.array(golden).T, rtol=1e-12, atol=1e-12)
+        self.assertTrue(out1.flags['C_CONTIGUOUS'])
+
+    def test_transform_int_points_promote_to_float(self):
+        """ Integer point sets are promoted to float64 by the homogeneous padding. """
+        out = math_utils.transform(T_GOLD, np.array([[1, 2, 3], [4, 5, 6]]))
+        self.assertEqual(out.dtype, np.float64)
+        np.testing.assert_allclose(out, [[0.4199999999999995, -1.85, 3.6849999999999996],
+                                         [0.5399999999999991, -2.45, 8.844999999999999]], rtol=1e-12, atol=1e-12)
+
+    def test_transform_to_xyz_quat(self):
+        """ xyzw quaternion (scipy, non-canonical); separate returns two views of one 7-vector. """
+        golden = [1.5, -2.25, 0.125, 0.19999999999999998, -0.39999999999999997, -0.39999999999999997, 0.7999999999999999]
+        out = math_utils.transform_to_xyz_quat(T_GOLD)
+        self.assertEqual(out.shape, (7,))
+        np.testing.assert_array_equal(out, golden)
+        xyz, quat = math_utils.transform_to_xyz_quat(T_GOLD, separate=True)
+        np.testing.assert_array_equal(xyz, golden[:3])
+        np.testing.assert_array_equal(quat, golden[3:])
+        self.assertIs(xyz.base, quat.base)
+
+    def test_xyz_quat_to_transform(self):
+        """ Normalizes the xyzw quaternion; a column translation is flattened. """
+        golden = [[0.7263157894736842, -0.5263157894736842, 0.4421052631578947, 1.5],
+                  [0.6105263157894737, 0.7894736842105263, -0.06315789473684214, -2.25],
+                  [-0.31578947368421056, 0.3157894736842105, 0.8947368421052632, 0.125], [0.0, 0.0, 0.0, 1.0]]
+        np.testing.assert_array_equal(math_utils.xyz_quat_to_transform([1.5, -2.25, 0.125], [0.1, 0.2, 0.3, 0.9]), golden)
+        np.testing.assert_array_equal(math_utils.xyz_quat_to_transform(np.array([[1.5], [-2.25], [0.125]]),
+                                                                       np.array([0.1, 0.2, 0.3, 0.9])), golden)
+
+    def test_transform_to_xyzrpy(self):
+        """ Intrinsic ZYX euler angles reversed to roll, pitch, yaw, in radians or degrees. """
+        np.testing.assert_allclose(math_utils.transform_to_xyzrpy(T_GOLD),
+                                   [1.5, -2.25, 0.125, 0.8176450458327023, -0.5006547124045881, -1.1479424006619559],
+                                   rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(math_utils.transform_to_xyzrpy(T_GOLD, degrees=True),
+                                   [1.5, -2.25, 0.125, 46.8476102659946, -28.685402014118925, -65.77225468204583],
+                                   rtol=1e-12, atol=1e-12)
+
+    def test_non_4x4_rejected(self):
+        """ The matrix decompositions require a 4x4 transform. """
+        for func in (math_utils.transform_to_xyz_quat, math_utils.transform_to_xyzrpy):
+            for bad in (np.eye(3), np.eye(4)[:3]):
+                with self.subTest(func=func.__name__, shape=bad.shape), self.assertRaisesRegex(ValueError, "4x4"):
+                    func(bad)
+
+    def test_xyz_2_pixel(self):
+        """ Full K @ X then divide by z (not fx*x/z + cx), for both stacking axes, a single point and an int K. """
+        out0 = math_utils.xyz_2_pixel(X_GOLD, K_GOLD)
+        np.testing.assert_array_equal(out0, PIX_GOLD)
+        simplified = np.stack([K_GOLD[0, 0] * X_GOLD[:, 0] / X_GOLD[:, 2] + K_GOLD[0, 2],
+                               K_GOLD[1, 1] * X_GOLD[:, 1] / X_GOLD[:, 2] + K_GOLD[1, 2]], axis=1)
+        self.assertFalse(np.array_equal(simplified, out0))
+        np.testing.assert_array_equal(math_utils.xyz_2_pixel(X_GOLD.T, K_GOLD, axis=1), PIX_GOLD.T)
+        np.testing.assert_array_equal(math_utils.xyz_2_pixel(X_GOLD[0], K_GOLD), PIX_GOLD[:1])
+        out_int = math_utils.xyz_2_pixel(X_GOLD, np.array([[500, 0, 320], [0, 500, 240], [0, 0, 1]]))
+        self.assertEqual(out_int.dtype, np.float64)
+        np.testing.assert_array_equal(out_int, [[380.0, 200.0], [173.33333333333334, 293.3333333333333],
+                                                [347.77777777777777, 278.88888888888886]])
+        with self.assertRaisesRegex(ValueError, "axis must be 0 or 1"):
+            math_utils.xyz_2_pixel(X_GOLD, K_GOLD, axis=2)
+
+
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
+class TestVersionStableRotations(unittest.TestCase):
+    """ inverse_rotation / StableSlerp give scipy 1.15.3's numbers (the goldens) whatever scipy is installed. """
+
+    def test_inverse_rotation_is_conjugate(self):
+        """ The inverse is the conjugate [-x, -y, -z, w] (scipy 1.10 instead negates w). """
+        quats = [[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.7071067811865475, 0.7071067811865476], [0.1, 0.2, 0.3, 0.9]]
+        np.testing.assert_allclose(math_utils.inverse_rotation(R.from_quat(quats)).as_quat(),
+                                   [[-0.0, -0.0, -0.0, 1.0], [-0.0, -0.0, -0.7071067811865475, 0.7071067811865476],
+                                    [-0.10259783520851541, -0.20519567041703082, -0.3077935056255462, 0.9233805168766387]],
+                                   rtol=1e-12, atol=1e-12)
+
+    def test_stable_slerp_random_keyframes(self):
+        """ Matches scipy 1.15.3, including the previous interval (alpha 1) being used at an interior keyframe time. """
+        keyframes = R.from_quat([[0.1, -0.4, 0.3, 0.85], [-0.6, 0.2, 0.5, -0.1], [0.3, 0.7, -0.2, 0.4]])
+        slerp = math_utils.StableSlerp([0.0, 1.0, 2.5], keyframes)
+        self.assertIsInstance(slerp, Slerp)
+        np.testing.assert_allclose(slerp([0.0, 0.4, 1.0, 1.75, 2.5]).as_quat(),
+                                   [[0.10088665446106367, -0.40354661784425466, 0.30265996338319096, 0.8575365629190411],
+                                    [0.49183142340687613, -0.4518345031963604, -0.10888288341193136, 0.736268938887665],
+                                    [0.7385489458759965, -0.2461829819586655, -0.6154574548966637, 0.12309149097933277],
+                                    [-0.6816959302535708, -0.34546006423594805, 0.5322866893162795, -0.36416875630746814],
+                                    [-0.3396831102433786, -0.7925939239012172, 0.22645540682891907, -0.4529108136578383]],
+                                   rtol=1e-12, atol=1e-12)
+
+    def test_stable_slerp_through_180_degree_gap(self):
+        """ A keyframe gap of exactly 180 deg turns the same way as scipy 1.15.3 (scipy 1.10 turns the other way). """
+        keyframes = R.from_quat([[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.7071067811865475, 0.7071067811865476],
+                                 [1.0, 0.0, 0.0, 0.0]])
+        slerp = math_utils.StableSlerp([0.0, 1.0, 3.0], keyframes)
+        np.testing.assert_allclose(slerp([0.0, 0.25, 1.0, 2.5, 3.0]).as_quat(),
+                                   [[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.19509032201612822, 0.9807852804032304],
+                                    [0.0, 0.0, 0.7071067811865475, 0.7071067811865476],
+                                    [0.9238795325112867, -5.551115123125783e-17, 0.2705980500730985, 0.27059805007309856],
+                                    [1.0, -1.1102230246251565e-16, 4.329780281177466e-17, 4.329780281177467e-17]],
+                                   rtol=1e-12, atol=1e-12)
+
+    def test_stable_slerp_keeps_scipy_validation(self):
+        """ Too few keyframes, non-increasing times and out-of-range queries still raise scipy's ValueError. """
+        with self.assertRaises(ValueError):
+            math_utils.StableSlerp([0.0], R.from_quat([[0.0, 0.0, 0.0, 1.0]]))
+        with self.assertRaises(ValueError):
+            math_utils.StableSlerp([0.0, 0.0], R.from_quat([[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 0.0]]))
+        slerp = math_utils.StableSlerp([0.0, 1.0], R.from_quat([[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 0.0]]))
+        with self.assertRaises(ValueError):
+            slerp([1.5])
 
 
 if __name__ == '__main__':

@@ -57,6 +57,7 @@ class OdometryData(PathData):
 
     def _invalidate_cache(self):
         """ Clears cached ROS message data after mutations. """
+        super()._invalidate_cache()
         self.poses = []
         self.poses_rclpy = []
 

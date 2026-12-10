@@ -10,7 +10,7 @@ import open3d as o3d
 from rosbags.rosbag2 import Reader as Reader2
 from rosbags.typesys import Stores, get_typestore
 from rosbags.typesys.store import Typestore
-from scipy.spatial.transform import Rotation as R, Slerp
+from scipy.spatial.transform import Rotation as R
 import struct
 import sys
 from pathlib import Path
@@ -19,11 +19,11 @@ from typeguard import typechecked
 from typing import Union, List, Tuple, Optional, Any, Callable
 
 from ..utils.conversion_utils import col_to_dec_arr, dec_arr_to_float_arr
-from ..utils.math_utils import interpolate_poses
+from ..utils.math_utils import interpolate_poses, StableSlerp
 from ..utils.ModuleImporter import ModuleImporter
 from .Data import CoordinateFrame, ROSMsgLibType
 from .PathData import PathData
-from .SequentialData import SequentialData
+from .SequentialData.SequentialData import SequentialData
 from ..ros.Ros2BagWrapper import Ros2BagWrapper
 
 @typechecked
@@ -57,8 +57,8 @@ class LiDARData(SequentialData):
         self.transformations: List[Callable] = []
 
     def _invalidate_cache(self):
-        """ Hook for subclasses to clear cached data after mutations. No-op in LiDARData. """
-        pass
+        """ Hook for subclasses to clear cached data after mutations. LiDARData adds no caches of its own. """
+        super()._invalidate_cache()
 
     def __eq__(self, other) -> bool:
         parent_result = super().__eq__(other)
@@ -468,7 +468,7 @@ class LiDARData(SequentialData):
 
         # Interpolate a pose for every remaining scan
         path_pos = dec_arr_to_float_arr(path.positions)
-        slerp = Slerp(path_ts, R.from_quat(dec_arr_to_float_arr(path.orientations)))
+        slerp = StableSlerp(path_ts, R.from_quat(dec_arr_to_float_arr(path.orientations)))
         interp_pos, interp_quat = interpolate_poses(path_ts, path_pos, slerp, lidar_ts[in_range])
         interp_rot = R.from_quat(interp_quat)
 

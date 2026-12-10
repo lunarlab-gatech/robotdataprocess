@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 from scipy.spatial.transform import Rotation as R
 from robotdataprocess.data_types.Data import CoordinateFrame, ROSMsgLibType
-from robotdataprocess.data_types.SequentialData import SequentialData
+from robotdataprocess.data_types.SequentialData.SequentialData import SequentialData
 
 
 @unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")

@@ -32,8 +32,8 @@ class ImageDataInMemory(ImageData):
         super().__init__(frame_id, timestamps, height, width, encoding, images)
 
     def _invalidate_cache(self):
-        """ Hook for subclasses to clear cached data after mutations. No-op in ImageDataInMemory. """
-        pass
+        """ Hook for subclasses to clear cached data after mutations. ImageDataInMemory adds no caches of its own. """
+        super()._invalidate_cache()
 
     # =========================================================================
     # ============================ Class Methods ==============================

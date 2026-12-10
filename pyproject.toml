@@ -22,7 +22,7 @@ dependencies = ["coverage",
                 "numpy; python_version <= '3.9'",
                 "numpy; python_version >= '3.12'",
 
-                "opencv-python",
+                "opencv-python==4.11.0.86",
                 "open3d==0.19.0",
                 "pymupdf",
 
@@ -31,8 +31,10 @@ dependencies = ["coverage",
                 "pyproj==3.7.1; python_version >= '3.10' and python_version < '3.11'",
                 "pyproj; python_version >= '3.11'",
 
-                "rosbags",
-                "scipy",
+                "rosbags==0.9.23; python_version < '3.10'",
+                "rosbags==0.11.0; python_version >= '3.10'",
+                "scipy==1.10.1; python_version < '3.10'",
+                "scipy==1.15.3; python_version >= '3.10'",
                 "seaborn",
                 "snakeviz",
                 "tqdm",
@@ -44,6 +46,7 @@ dependencies = ["coverage",
                 "typer",
                 "pandas",
                 "pillow",
+                "pydantic>=2",
                 "pyyaml"]
 
 # == License information TBD ==

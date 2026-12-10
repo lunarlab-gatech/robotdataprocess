@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from ..Data import ROSMsgLibType
-from ..SequentialData import SequentialData
+from ..SequentialData.SequentialData import SequentialData
 import cv2
 import decimal
 from decimal import Decimal
@@ -186,8 +186,24 @@ class ImageData(SequentialData):
         self.images = images
 
     def _invalidate_cache(self):
-        """ Hook for subclasses to clear cached data after mutations. No-op in ImageData. """
-        pass
+        """ Hook for subclasses to clear cached data after mutations. ImageData adds no caches of its own. """
+        super()._invalidate_cache()
+
+    def img(self, t: float, time_tol: Optional[float] = None, causal: Optional[bool] = None) -> np.ndarray:
+        """
+        The image nearest to ``t`` (a tie goes to the later image), as stored or loaded by ``images``; images are
+        never interpolated, whatever the lookup params' ``interp``.
+
+        Args:
+            t: Query time in seconds.
+            time_tol: Per-call override of the lookup params' ``time_tol`` (None uses the object's params).
+            causal: Per-call override of ``causal``.
+        Returns:
+            np.ndarray: ``self.images[i]`` for the chosen index i.
+        Raises:
+            NoDataNearTimeException: As for ``idx``.
+        """
+        return self.images[self.idx(t, force_single=True, interp=False, time_tol=time_tol, causal=causal)]
 
     def __eq__(self, other) -> bool:
         parent_result = super().__eq__(other)

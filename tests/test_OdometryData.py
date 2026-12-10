@@ -20,6 +20,11 @@ import unittest
 @unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestOdometryData(unittest.TestCase):
 
+    @staticmethod
+    def _conjugate(rot: R) -> R:
+        """ The inverse rotation as the conjugate quaternion [-x, -y, -z, w], independent of scipy's inv() sign convention. """
+        return R.from_quat(rot.as_quat() * np.array([-1.0, -1.0, -1.0, 1.0]))
+
     def test_from_csv(self):
         """ 
         Test we can load data from csv files, with or without headers 
@@ -188,7 +193,7 @@ class TestOdometryData(unittest.TestCase):
         R_frame_enu = R.from_matrix(R_ENU_TO_FLU)
         np.testing.assert_array_almost_equal(
             odom_enu.orientations[0].astype(np.float64),
-            (R_frame_enu * original_enu_orientation * R_frame_enu.inv()).as_quat(), decimal=8)
+            (R_frame_enu * original_enu_orientation * self._conjugate(R_frame_enu)).as_quat(), decimal=8)
 
         # === Test conversion to/from CoordinateFrame.NONE throws error ===
         odom_enu.frame = CoordinateFrame.NONE
@@ -231,7 +236,7 @@ class TestOdometryData(unittest.TestCase):
             )
 
             # CHANGE_OF_BASIS: q_new = R_frame * q_original * R_frame^{-1}
-            expected_cob = (R_frame * q_orig * R_frame.inv()).as_quat()
+            expected_cob = (R_frame * q_orig * self._conjugate(R_frame)).as_quat()
             np.testing.assert_array_almost_equal(
                 odom_cob.orientations[idx].astype(np.float64),
                 expected_cob, decimal=8
@@ -267,7 +272,7 @@ class TestOdometryData(unittest.TestCase):
         np.testing.assert_array_almost_equal(odom_data.positions[0].astype(np.float64), expected_position, decimal=8)
 
         R_frame = R.from_matrix(R_LDB_TO_FLU)
-        expected_orientation = (R_frame * original_orientation * R_frame.inv()).as_quat()
+        expected_orientation = (R_frame * original_orientation * self._conjugate(R_frame)).as_quat()
         np.testing.assert_array_almost_equal(odom_data.orientations[0].astype(np.float64), expected_orientation, decimal=8)
 
         # Decimal dtype must be preserved after frame conversion
@@ -296,7 +301,7 @@ class TestOdometryData(unittest.TestCase):
         R_frame_ned = R.from_matrix(R_NED_TO_LDB)
         np.testing.assert_array_almost_equal(
             odom_data2.orientations[0].astype(np.float64),
-            (R_frame_ned * original_ned_orientation * R_frame_ned.inv()).as_quat(), decimal=8)
+            (R_frame_ned * original_ned_orientation * self._conjugate(R_frame_ned)).as_quat(), decimal=8)
 
     def test_shift_to_start_at_identity(self):
         """
@@ -570,9 +575,12 @@ class TestOdometryData(unittest.TestCase):
                             np.array([[1.0, 2.0, 3.0]]),
                             np.array([[0, 0, 0, 1]]),
                             CoordinateFrame.FLU)
-        existing_file = Path(__file__).absolute()
-        with self.assertRaises(ValueError):
-            odom.to_csv(existing_file)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            existing_file = Path(tmp_dir) / 'existing.csv'
+            existing_file.write_text('original contents\n')
+            with self.assertRaises(ValueError):
+                odom.to_csv(existing_file)
+            self.assertEqual(existing_file.read_text(), 'original contents\n')
 
     def test_from_tum(self):
         """
