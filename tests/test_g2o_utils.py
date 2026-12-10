@@ -1,4 +1,5 @@
 import numpy as np
+import os
 from robotdataprocess.utils.g2o_utils import std_dev_to_information_matrix, std_dev_to_information_matrix_str
 import unittest
 
@@ -6,6 +7,7 @@ import unittest
 INFO_4_16: str = "4.0 0.0 0.0 0.0 0.0 0.0 \t4.0 0.0 0.0 0.0 0.0 \t4.0 0.0 0.0 0.0 \t16.0 0.0 0.0 \t16.0 0.0 \t16.0 \t"
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestInformationMatrixStr(unittest.TestCase):
     """std_dev_to_information_matrix(_str): values, upper-triangle order and argument assertions."""
 

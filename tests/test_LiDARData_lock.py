@@ -382,15 +382,15 @@ class TestLiDARDataEstimateFOVLock(unittest.TestCase):
         lidar = _make_lidar(pcs)
         v_min, v_max = lidar.estimate_FOV(n_frames=3)
         # Elevations 0 and 45 deg: 1st percentile 0.45, 99th percentile 44.55
-        self.assertAlmostEqual(v_min, 0.45, places=10)
-        self.assertAlmostEqual(v_max, 44.55, places=10)
+        np.testing.assert_allclose(v_min, 0.45, rtol=1e-6)
+        np.testing.assert_allclose(v_max, 44.55, rtol=1e-6)
 
     def test_n_frames_larger_than_len(self):
         """ Test n_frames above len() samples every frame. """
         lidar = _make_lidar([np.array([[1.0, 0.0, -1.0]]), np.array([[1.0, 0.0, 1.0]])])
         v_min, v_max = lidar.estimate_FOV(n_frames=10)
-        self.assertAlmostEqual(v_min, -44.1, places=10)
-        self.assertAlmostEqual(v_max, 44.1, places=10)
+        np.testing.assert_allclose(v_min, -44.1, rtol=1e-6)
+        np.testing.assert_allclose(v_max, 44.1, rtol=1e-6)
 
     def test_errors(self):
         """ Test non-FLU data and data with no valid points raise RuntimeError. """

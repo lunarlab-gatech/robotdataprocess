@@ -2,16 +2,16 @@ from contextlib import redirect_stdout
 from decimal import Decimal
 import io
 import numpy as np
+import os
 from pathlib import Path
 import pickle
 from robotdataprocess.data_types.Data import ROSMsgLibType
 from robotdataprocess.data_types.SequentialData.SequentialData import SequentialData
 import robotdataprocess.ros.Ros2BagWrapper as Ros2BagWrapperModule
 from robotdataprocess.ros.Ros2BagWrapper import Ros2BagWrapper
-from rosbags.interfaces import Qos, QosDurability, QosHistory, QosLiveliness, QosReliability, QosTime
+import rosbags.interfaces
 from rosbags.rosbag1 import Reader as Reader1
 from rosbags.rosbag2 import Reader as Reader2
-from rosbags.rosbag2 import Writer as Writer2
 from rosbags.typesys import get_types_from_msg, get_typestore, Stores
 from rosbags.typesys.store import Typestore
 import tempfile
@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
 import unittest
 from unittest.mock import patch
+import yaml
 
 NO_EXTERNAL_MSGS = "No `external_msgs_path` path provided, using no external msgs for ros2 Typestore\n"
 POSE_STAMPED_KEYS = ['header.frame_id', 'header.stamp.sec', 'header.stamp.nanosec', 'pose.position.x',
@@ -104,8 +105,17 @@ class _StampedPoseData(SequentialData):
             position=point, orientation=quat))
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestRos2BagWrapperLock(unittest.TestCase):
     """Locks Ros2BagWrapper behaviour on small bags generated in temporary directories."""
+
+    # rosbags >= 0.10 parses QoS profiles into Qos objects; older versions (Python < 3.10) keep rosbag2's YAML string
+    qos_objects: bool = hasattr(rosbags.interfaces, 'Qos')
+
+    # rosbag2 durability codes
+    durability_system_default: int = 0
+    durability_transient_local: int = 1
+    durability_volatile: int = 2
 
     def setUp(self):
         self.tmp: tempfile.TemporaryDirectory = tempfile.TemporaryDirectory()
@@ -116,13 +126,28 @@ class TestRos2BagWrapperLock(unittest.TestCase):
 
     # ============================== Helpers ==============================
 
-    @staticmethod
-    def _qos(durability: QosDurability) -> Qos:
-        """A QoS profile that differs only in durability."""
-        zero = QosTime(sec=0, nsec=0)
-        return Qos(history=QosHistory.KEEP_LAST, depth=1, reliability=QosReliability.RELIABLE, durability=durability,
-                   deadline=zero, lifespan=zero, liveliness=QosLiveliness.AUTOMATIC, liveliness_lease_duration=zero,
-                   avoid_ros_namespace_conventions=False)
+    def _qos(self, durability: int) -> Any:
+        """A QoS profile that differs only in durability, as a Qos object or a rosbag2 YAML entry dict."""
+        if not self.qos_objects:
+            zero_yaml: Dict[str, int] = {'sec': 0, 'nsec': 0}
+            return {'history': 1, 'depth': 1, 'reliability': 1, 'durability': durability, 'deadline': zero_yaml,
+                    'lifespan': zero_yaml, 'liveliness': 1, 'liveliness_lease_duration': zero_yaml,
+                    'avoid_ros_namespace_conventions': False}
+        interfaces = rosbags.interfaces
+        zero = interfaces.QosTime(sec=0, nsec=0)
+        return interfaces.Qos(history=interfaces.QosHistory.KEEP_LAST, depth=1,
+                              reliability=interfaces.QosReliability.RELIABLE,
+                              durability=interfaces.QosDurability(durability), deadline=zero, lifespan=zero,
+                              liveliness=interfaces.QosLiveliness.AUTOMATIC, liveliness_lease_duration=zero,
+                              avoid_ros_namespace_conventions=False)
+
+    def _profiles(self, qos: List[Any]) -> Any:
+        """A connection's offered_qos_profiles in the installed rosbags' form: a list, or a YAML string."""
+        if self.qos_objects:
+            return qos
+        if len(qos) == 0:
+            return ''
+        return yaml.safe_dump(qos)
 
     def _string(self, text: str) -> Any:
         """A ROS2 std_msgs/String message."""
@@ -143,13 +168,13 @@ class TestRos2BagWrapperLock(unittest.TestCase):
                                                    x=quat[0], y=quat[1], z=quat[2], w=quat[3]))
         return types['geometry_msgs/msg/PoseStamped'](header=self._header(sec, 7, frame_id), pose=pose)
 
-    def _write_bag(self, name: str, topics: List[Tuple[str, str, List[Qos], List[Tuple[int, Any]]]]) -> Path:
+    def _write_bag(self, name: str, topics: List[Tuple[str, str, List[Any], List[Tuple[int, Any]]]]) -> Path:
         """Writes a ROS2 bag with (topic, msgtype, qos_profiles, [(write_ns, msg)]) entries; returns its path."""
         bag_path = self.root / name
-        writer = Writer2(bag_path, version=9)
+        writer = Ros2BagWrapper._create_writer2(bag_path)
         writer.open()
         for topic, msgtype, qos, messages in topics:
-            conn = writer.add_connection(topic, msgtype, typestore=self.ts2, offered_qos_profiles=qos)
+            conn = writer.add_connection(topic, msgtype, typestore=self.ts2, offered_qos_profiles=self._profiles(qos))
             for write_ns, msg in messages:
                 writer.write(conn, write_ns, self.ts2.serialize_cdr(msg, msgtype))
         writer.close()
@@ -163,7 +188,7 @@ class TestRos2BagWrapperLock(unittest.TestCase):
             messages = []
             for j in range(count):
                 messages.append(((j + 1) * 100 + k, self._string(f"{topic}:{j}")))
-            topics.append((topic, 'std_msgs/msg/String', [self._qos(QosDurability.VOLATILE)], messages))
+            topics.append((topic, 'std_msgs/msg/String', [self._qos(self.durability_volatile)], messages))
             k += 1
         return self._write_bag(name, topics)
 
@@ -310,7 +335,7 @@ class TestRos2BagWrapperLock(unittest.TestCase):
         self.assertEqual([t for t, _ in result['/a']], [100, 300, 500, 700])
         with Reader2(out_bag) as reader:
             for conn in reader.connections:
-                self.assertEqual(conn.ext.offered_qos_profiles, [self._qos(QosDurability.VOLATILE)])
+                self.assertEqual(conn.ext.offered_qos_profiles, self._profiles([self._qos(self.durability_volatile)]))
 
     def test_downsample_errors(self):
         """Unmentioned-topic mode, existing outputs and out-of-range ratios raise (in that order)."""
@@ -338,7 +363,7 @@ class TestRos2BagWrapperLock(unittest.TestCase):
         clock_msgs = []
         for i, write_ns in enumerate([1_000_000_000, 1_500_000_000, 2_000_000_000, 2_500_000_000]):
             clock_msgs.append((write_ns, clock_type(clock=time_type(sec=i, nanosec=i))))
-        latched = self._qos(QosDurability.TRANSIENT_LOCAL)
+        latched = self._qos(self.durability_transient_local)
         bag = self._write_bag('bag', [('/clock', 'rosgraph_msgs/msg/Clock', [latched], clock_msgs),
                                       ('/late', 'std_msgs/msg/String', [], [(3_000_000_000, self._string('x'))]),
                                       ('/edge', 'std_msgs/msg/String', [], [(1_499_999_999, self._string('y'))])])
@@ -353,7 +378,8 @@ class TestRos2BagWrapperLock(unittest.TestCase):
         self.assertEqual(result['/edge'], [])
         with Reader2(out_bag) as reader:
             qos_by_topic = {conn.topic: conn.ext.offered_qos_profiles for conn in reader.connections}
-        self.assertEqual(qos_by_topic, {'/clock': [latched], '/late': [], '/edge': []})
+        self.assertEqual(qos_by_topic, {'/clock': self._profiles([latched]), '/late': self._profiles([]),
+                                        '/edge': self._profiles([])})
         with self.assertRaisesRegex(AssertionError, '^Delete Output Directory first!$'):
             wrapper.crop(str(out_bag), 0.0, 10.0)
 
@@ -549,6 +575,16 @@ class TestRos2BagWrapperLock(unittest.TestCase):
 
     # ============================== Export to ROS1 ==============================
 
+    def test_qos_durabilities_from_yaml_string_or_objects(self):
+        """Durability codes come from rosbag2's YAML string (rosbags < 0.10) or from parsed Qos objects."""
+        yaml_profiles = ("- history: 3\n  depth: 0\n  reliability: 1\n  durability: 1\n"
+                         "- history: 1\n  depth: 10\n  reliability: 2\n  durability: 2\n")
+        self.assertEqual(Ros2BagWrapper._qos_durabilities(yaml_profiles), [1, 2])
+        self.assertEqual(Ros2BagWrapper._qos_durabilities(''), [])
+        parsed = [SimpleNamespace(durability=SimpleNamespace(value=2)), SimpleNamespace(durability=SimpleNamespace(value=0))]
+        self.assertEqual(Ros2BagWrapper._qos_durabilities(parsed), [2, 0])
+        self.assertEqual(Ros2BagWrapper._qos_durabilities([]), [])
+
     def test_export_as_ros1_fields_latching_and_skips(self):
         """Exact ROS1 field values, latching from single-QoS durability, unsupported topics skipped."""
         types = self.ts2.types
@@ -563,14 +599,14 @@ class TestRos2BagWrapperLock(unittest.TestCase):
         path = types['nav_msgs/msg/Path'](header=self._header(9, 1, 'world'), poses=[pose_a, pose_b])
         twist = types['geometry_msgs/msg/Twist'](linear=types['geometry_msgs/msg/Vector3'](x=1.0, y=2.0, z=3.0),
                                                  angular=types['geometry_msgs/msg/Vector3'](x=-1.0, y=-2.0, z=-3.5))
-        volatile = self._qos(QosDurability.VOLATILE)
+        volatile = self._qos(self.durability_volatile)
         bag = self._write_bag('bag', [
             ('/clock', 'rosgraph_msgs/msg/Clock', [volatile], [(5, clock)]),
-            ('/pose', 'geometry_msgs/msg/PoseStamped', [self._qos(QosDurability.TRANSIENT_LOCAL)], [(6, pose_a)]),
+            ('/pose', 'geometry_msgs/msg/PoseStamped', [self._qos(self.durability_transient_local)], [(6, pose_a)]),
             ('/str', 'std_msgs/msg/String', [], [(7, self._string('skipped'))]),
             ('/cloud', 'sensor_msgs/msg/PointCloud2', [volatile, volatile], [(8, cloud)]),
             ('/path', 'nav_msgs/msg/Path', [], [(9, path)]),
-            ('/twist', 'geometry_msgs/msg/Twist', [self._qos(QosDurability.SYSTEM_DEFAULT)], [(10, twist)])])
+            ('/twist', 'geometry_msgs/msg/Twist', [self._qos(self.durability_system_default)], [(10, twist)])])
         with redirect_stdout(io.StringIO()):
             wrapper = Ros2BagWrapper(bag, None)
         out_bag = self.root / 'out.bag'

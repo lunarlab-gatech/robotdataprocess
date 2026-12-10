@@ -1,6 +1,7 @@
 from decimal import Decimal
 import matplotlib
 import numpy as np
+import os
 from pathlib import Path
 from robotdataprocess.data_types.CameraData import CameraData
 from robotdataprocess.data_types.Data import ROSMsgLibType
@@ -87,6 +88,7 @@ def make_fake_ros_importer(msg_names: List[Tuple[str, str]]) -> mock.MagicMock:
     return importer
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestCameraDataLock(unittest.TestCase):
     """Locks current behaviour of CameraData paths not covered by test_CameraData.py."""
 

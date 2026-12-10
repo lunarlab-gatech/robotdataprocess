@@ -11,7 +11,8 @@ from evo.core import sync, metrics
 from evo.core.trajectory import PoseTrajectory3D
 from evo.core.units import Unit
 import math
-from ..utils.math_utils import interpolate_poses, interpolate_positions, transform_to_xyz_quat, xyz_quat_to_transform
+from ..utils.math_utils import (interpolate_poses, interpolate_positions, inverse_rotation, transform_to_xyz_quat,
+                                xyz_quat_to_transform)
 from ..utils.PathDataAlignResult import PathDataAlignResult, PoseRelationErrors, TrajErrorStatistics
 from ..utils.VideoGenerator import VideoGenerator
 from ..utils import visualization_utils
@@ -409,7 +410,7 @@ class PathData(SequentialData):
     def _ori_change_of_basis(self, R_i: R):
         """ Applies a change of basis to orientations """
         for i in range(self.len()):
-            self.orientations[i] = (R_i * R.from_quat(self.orientations[i]) * R_i.inv()).as_quat()
+            self.orientations[i] = (R_i * R.from_quat(self.orientations[i]) * inverse_rotation(R_i)).as_quat()
         self.orientations = col_to_dec_arr(self.orientations)
 
         self._invalidate_cache()

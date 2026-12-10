@@ -16,7 +16,7 @@ import sys
 from rosbags.typesys.store import Typestore
 import tqdm
 from typeguard import typechecked
-from typing import Union, Tuple, List, Dict
+from typing import Any, Union, Tuple, List, Dict
 import yaml
 import matplotlib.pyplot as plt
 from scipy.spatial.transform import Rotation as R
@@ -133,6 +133,23 @@ class Ros2BagWrapper:
             return Writer2(path, version=9)
         else:
             return Writer2(path)
+
+    @staticmethod
+    def _qos_durabilities(offered_qos_profiles: Union[str, List[Any]]) -> List[int]:
+        """
+        Returns the durability code of each offered QoS profile of a connection. Older rosbags
+        versions (used with Python 3.8) give the profiles as rosbag2's YAML string; newer ones
+        parse them into Qos objects.
+
+        Args:
+            offered_qos_profiles (str | List): A connection's ``ext.offered_qos_profiles``.
+        Returns:
+            List[int]: One durability code per profile (1 = TRANSIENT_LOCAL, 2 = VOLATILE).
+        """
+        if isinstance(offered_qos_profiles, str):
+            profiles: List[Dict[str, Any]] = yaml.safe_load(offered_qos_profiles) or []
+            return [int(profile['durability']) for profile in profiles]
+        return [profile.durability.value for profile in offered_qos_profiles]
 
     # =========================================================================
     # ============================= Downsampling ==============================
@@ -951,10 +968,10 @@ class Ros2BagWrapper:
                 for conn in connections:
                     # Determine latching behavior (if possible)
                     latching = None
-                    if len(conn.ext.offered_qos_profiles) == 1:
-                        if conn.ext.offered_qos_profiles[0].durability.value == 2: latching = 0 # VOLATILE
-                        elif conn.ext.offered_qos_profiles[0].durability.value == 1: latching = 1 # TRANSIENT_LOCAL
-                    else: pass
+                    durabilities: List[int] = Ros2BagWrapper._qos_durabilities(conn.ext.offered_qos_profiles)
+                    if len(durabilities) == 1:
+                        if durabilities[0] == 2: latching = 0 # VOLATILE
+                        elif durabilities[0] == 1: latching = 1 # TRANSIENT_LOCAL
 
                     # Only write supported types
                     msg_def = None

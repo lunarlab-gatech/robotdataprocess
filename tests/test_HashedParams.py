@@ -2,9 +2,11 @@ from enum import Enum
 import hashlib
 import json
 import numpy as np
+import os
 from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from robotdataprocess.params.HashedParams import HashedParams
+import sys
 from typing import Any, ClassVar, Dict, FrozenSet, List, Optional, Tuple, Union
 import unittest
 
@@ -23,6 +25,7 @@ class _DummyEnum(Enum):
     B = "b"
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestCanonicalize(unittest.TestCase):
 
     def test_pydantic_model(self):
@@ -75,6 +78,7 @@ class TestCanonicalize(unittest.TestCase):
             HashedParams._canonicalize(_RealDataclass(value=5))
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestFieldDefault(unittest.TestCase):
     """ _field_default is what lets _canonicalize omit a field left at its default -- covering
     every way a pydantic field can (or can't) declare one. """
@@ -109,6 +113,7 @@ class TestFieldDefault(unittest.TestCase):
         self.assertEqual(second, [])
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestCanonicalizeDefaultOmission(unittest.TestCase):
     """ The default-omission behavior in _canonicalize's BaseModel branch, covering all three ways
     a field can relate to a default: required (never omitted), plain default, and
@@ -163,6 +168,7 @@ class TestCanonicalizeDefaultOmission(unittest.TestCase):
         self.assertEqual(HashedParams._canonicalize(_MixedModel(a=1, b=99, c=0)), {"b": 99, "c": 0})
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestAmbiguousUnionRejection(unittest.TestCase):
     """ _check_no_ambiguous_union is the one piece of per-field schema checking HashedParams still
     does itself -- pydantic's own "smart union" mode picks a member type per-value rather than
@@ -201,6 +207,7 @@ class TestAmbiguousUnionRejection(unittest.TestCase):
             HashedParams._check_no_ambiguous_union(_AmbiguousUnionModel)
         self.assertIn("_AmbiguousUnionModel", str(ctx.exception))
 
+    @unittest.skipIf(sys.version_info < (3, 10), "PEP 604 `X | Y` annotations need Python 3.10+")
     def test_pep604_union_field_raises(self):
         """ `int | float` is a types.UnionType, not typing.Union, on Python < 3.14 -- the original
         check compared get_origin against typing.Union only, so this spelling slipped through. """
@@ -210,6 +217,7 @@ class TestAmbiguousUnionRejection(unittest.TestCase):
         with self.assertRaises(TypeError):
             HashedParams._check_no_ambiguous_union(_Pep604UnionModel)
 
+    @unittest.skipIf(sys.version_info < (3, 10), "PEP 604 `X | Y` annotations need Python 3.10+")
     def test_pep604_optional_union_field_still_raises(self):
         class _Pep604OptionalUnionModel(BaseModel):
             value: int | float | None = None
@@ -217,6 +225,7 @@ class TestAmbiguousUnionRejection(unittest.TestCase):
         with self.assertRaises(TypeError):
             HashedParams._check_no_ambiguous_union(_Pep604OptionalUnionModel)
 
+    @unittest.skipIf(sys.version_info < (3, 10), "PEP 604 `X | Y` annotations need Python 3.10+")
     def test_pep604_plain_optional_field_does_not_raise(self):
         class _Pep604OptionalIntModel(BaseModel):
             value: int | None = None
@@ -225,7 +234,7 @@ class TestAmbiguousUnionRejection(unittest.TestCase):
 
     def test_union_nested_in_list_raises(self):
         class _ListUnionModel(BaseModel):
-            values: List[int | float] = []
+            values: List[Union[int, float]] = []
 
         with self.assertRaises(TypeError):
             HashedParams._check_no_ambiguous_union(_ListUnionModel)
@@ -240,7 +249,7 @@ class TestAmbiguousUnionRejection(unittest.TestCase):
     def test_union_nested_under_optional_raises(self):
         """ The outer Optional is fine on its own; the check must still recurse into its non-None member. """
         class _OptionalListUnionModel(BaseModel):
-            values: Optional[List[int | float]] = None
+            values: Optional[List[Union[int, float]]] = None
 
         with self.assertRaises(TypeError):
             HashedParams._check_no_ambiguous_union(_OptionalListUnionModel)
@@ -251,6 +260,7 @@ class TestAmbiguousUnionRejection(unittest.TestCase):
 
         HashedParams._check_no_ambiguous_union(_ListOptionalModel)  # should not raise
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestResolvedParamsDict(unittest.TestCase):
 
     def test_merges_multiple_sources(self):
@@ -268,6 +278,7 @@ class TestResolvedParamsDict(unittest.TestCase):
         self.assertIn("a", str(ctx.exception))
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestHashParams(unittest.TestCase):
 
     def test_deterministic_and_order_independent(self):
@@ -292,6 +303,7 @@ class TestHashParams(unittest.TestCase):
         self.assertEqual(len(HashedParams.hash_params({"a": 1}, length=8)), 8)
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestParseOverrideStrings(unittest.TestCase):
     """ parse_override_strings JSON-parses each VALUE (raw string if not JSON) and rejects malformed or repeated keys. """
 
@@ -325,6 +337,7 @@ class TestParseOverrideStrings(unittest.TestCase):
             HashedParams.parse_override_strings(["a=1", "a=2"])
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestFormatOverrideStrings(unittest.TestCase):
     """ format_override_strings is parse_override_strings' inverse, so overrides survive being forwarded to a subprocess. """
 
@@ -343,6 +356,7 @@ class TestFormatOverrideStrings(unittest.TestCase):
         self.assertEqual(HashedParams.format_override_strings({}), [])
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestHashingCoreLock(unittest.TestCase):
     """ Exact messages and by-hand digests for the merge, hash and override-string helpers. """
 
@@ -442,6 +456,7 @@ class _TaggedParams(HashedParams):
         return super()._canonicalize(value)
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestApplyOverrides(unittest.TestCase):
     """ apply_overrides walks a dotted key to the innermost model, assigns there, and refuses NON_OVERRIDABLE_KEYS. """
 
@@ -515,6 +530,7 @@ class TestApplyOverrides(unittest.TestCase):
         self.assertEqual(params.group.size, 1)
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestHashedResultDir(unittest.TestCase):
     """ hashed_result_dir builds <root>/<stage>/<name>_<version>/<group>/<hash_params(resolved)>. """
 
@@ -538,6 +554,7 @@ class TestHashedResultDir(unittest.TestCase):
                          sha_hash({"p": "x", "t": [1, 2]}))
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestSubclassDispatch(unittest.TestCase):
     """ The helpers dispatch through cls, so a subclass extending _canonicalize applies at every nesting level. """
 

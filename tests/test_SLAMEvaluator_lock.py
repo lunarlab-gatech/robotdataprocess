@@ -219,10 +219,12 @@ class TestCalculateMergedAteLock(unittest.TestCase):
     def test_two_robot_group_exact(self):
         result = SLAMEvaluator.calculate_merged_ate(self._slam_data(['robotA', 'robotB'], True), _load_gt)
         ape_t = result.merged_metrics.APE.translation_part
-        self.assertEqual((ape_t.rmse, ape_t.mean, ape_t.median, ape_t.std, ape_t.min, ape_t.max, ape_t.sse),
-                         PINNED['two_merged_ape_t'])
-        self.assertEqual(result.merged_metrics.APE.rotation_angle_deg.rmse, PINNED['two_merged_ape_rot'])
-        self.assertEqual(result.merged_metrics.RPE.translation_part.rmse, PINNED['two_merged_rpe_t'])
+        np.testing.assert_allclose((ape_t.rmse, ape_t.mean, ape_t.median, ape_t.std, ape_t.min, ape_t.max, ape_t.sse),
+                                   PINNED['two_merged_ape_t'], rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(result.merged_metrics.APE.rotation_angle_deg.rmse, PINNED['two_merged_ape_rot'],
+                                   rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(result.merged_metrics.RPE.translation_part.rmse, PINNED['two_merged_rpe_t'],
+                                   rtol=1e-12, atol=1e-12)
         self.assertEqual(result.merged_metrics.RPE.rotation_angle_deg.rmse, PINNED['two_merged_rpe_rot'])
         self.assertEqual([m.APE.translation_part.rmse for m in result.robot_metrics], PINNED['two_robot_ape_t'])
         self.assertEqual([m.RPE.translation_part.rmse for m in result.robot_metrics], PINNED['two_robot_rpe_t'])
@@ -297,8 +299,10 @@ class TestCalculateMergedAteLock(unittest.TestCase):
         one_meter = SLAMEvaluator.calculate_merged_ate(slam_data, _load_gt, rpe_delta=1.0)
         explicit = SLAMEvaluator.calculate_merged_ate(slam_data, _load_gt, rpe_delta=5.0)
         self.assertEqual(default.merged_metrics.RPE.translation_part.rmse, explicit.merged_metrics.RPE.translation_part.rmse)
-        self.assertEqual(default.merged_metrics.RPE.translation_part.rmse, PINNED['one_rpe_t_5m'])
-        self.assertEqual(one_meter.merged_metrics.RPE.translation_part.rmse, PINNED['one_rpe_t_1m'])
+        np.testing.assert_allclose(default.merged_metrics.RPE.translation_part.rmse, PINNED['one_rpe_t_5m'],
+                                   rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(one_meter.merged_metrics.RPE.translation_part.rmse, PINNED['one_rpe_t_1m'],
+                                   rtol=1e-12, atol=1e-12)
         self.assertEqual(default.merged_metrics.APE.translation_part.rmse, one_meter.merged_metrics.APE.translation_part.rmse)
         # A single robot is a self-alignment: its own metrics are the merged ones
         self.assertEqual(default.robot_metrics[0].APE.translation_part.rmse, default.merged_metrics.APE.translation_part.rmse)

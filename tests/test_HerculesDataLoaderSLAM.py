@@ -2,6 +2,7 @@ from contextlib import ExitStack, redirect_stdout
 from decimal import Decimal
 import io
 import numpy as np
+import os
 from pathlib import Path
 from robotdataprocess import CameraData, CoordinateFrame, ImageData, SequentialDataLookupParams, TransformType
 from robotdataprocess.data_loading.DataParams import DataParams
@@ -183,6 +184,7 @@ class _HerculesFixture(unittest.TestCase):
                     f'{robot}/ground_truth/base_link', CoordinateFrame.NED, False)
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestHerculesLoadData(_HerculesFixture):
     """HerculesDataLoaderSLAM.load_data with every robotdataprocess reader mocked."""
 
@@ -463,6 +465,7 @@ class TestHerculesLoadData(_HerculesFixture):
                     np.testing.assert_array_equal(actual_table[robot], expected)
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestHerculesHelpers(_HerculesFixture):
     """get_calibration, get_gt_pose and load_sensor_streams on their own: each reads only what it returns."""
 
@@ -568,6 +571,7 @@ class TestHerculesHelpers(_HerculesFixture):
                         self.assertIs(actual, lookup[kind][0])
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestLoaderIntrinsicsSkew(unittest.TestCase):
     """ Hercules' fixed intrinsics have zero skew and a [0, 0, 1] last row (other loaders read K from data). """
 

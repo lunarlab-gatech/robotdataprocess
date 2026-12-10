@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from robotdataprocess.params.ResultsCache import ComputeStatus, ResultMismatchError, ResultsCache
 import tempfile
@@ -6,6 +7,7 @@ from unittest.mock import patch
 import yaml
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestResultsCache(unittest.TestCase):
 
     def setUp(self):
@@ -254,6 +256,7 @@ class TestResultsCache(unittest.TestCase):
         self.assertEqual((result_dir / "output.txt").read_text(), "v2")
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestResultsCacheLock(unittest.TestCase):
     """ Locks ResultsCache's publish-failure cleanup, failed-dir handling, diff and summary formats. """
 
@@ -396,6 +399,7 @@ class TestResultsCacheLock(unittest.TestCase):
                          ["reused", "recomputed", "computed", "dry_run", "dry_rerun"])
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestResultMismatchError(unittest.TestCase):
     """ ResultMismatchError's hierarchy (moved from MeronomyGraph's errors test). """
 

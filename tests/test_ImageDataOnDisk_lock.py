@@ -49,6 +49,7 @@ def write_ros1_mono_bag(bag_path: Path, topic: str, images: List[np.ndarray],
             writer.write(conn, rec_ns[i], typestore.serialize_ros1(msg, ImageMsg.__msgtype__))
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestImageDataOnDiskLock(unittest.TestCase):
     """Locks ImageDataOnDisk behaviour not covered by test_ImageDataOnDisk.py."""
 

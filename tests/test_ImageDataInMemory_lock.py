@@ -1,5 +1,6 @@
 from decimal import Decimal
 import numpy as np
+import os
 from pathlib import Path
 from PIL import Image
 from robotdataprocess.data_types.ImageData.ImageData import ImageData
@@ -27,6 +28,7 @@ def _write_ros2_mono_bag(bag_path: Path, topic: str, payloads: List[Optional[byt
             writer.write(conn, stamp_ns, typestore.serialize_cdr(msg, ImageMsg.__msgtype__))
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestImageDataInMemoryLock(unittest.TestCase):
     """Locks ImageDataInMemory behaviour not covered by test_ImageDataInMemory.py."""
 

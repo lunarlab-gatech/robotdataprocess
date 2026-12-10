@@ -1,8 +1,7 @@
 import numpy as np
 import os
-from robotdataprocess.utils.math_utils import interpolate_poses, max_pairwise_distance, nearest_index
+from robotdataprocess.utils.math_utils import interpolate_poses, max_pairwise_distance, nearest_index, StableSlerp
 from scipy.spatial.transform import Rotation as R
-from scipy.spatial.transform import Slerp
 import unittest
 
 TS = np.array([0.0, 1.0, 3.0])
@@ -32,10 +31,10 @@ class TestInterpolatePosesLock(unittest.TestCase):
         self.assertAlmostEqual(R.from_quat(new_quat[1]).as_euler('xyz', degrees=True)[2], 22.5, places=12)
 
     def test_prebuilt_slerp_matches_quaternion_array(self):
-        """ Passing a prebuilt Slerp gives identical output to passing the quaternion array. """
+        """ Passing a prebuilt StableSlerp gives identical output to passing the quaternion array. """
         target: np.ndarray = np.array([0.5, 2.0])
         pos_a, quat_a = interpolate_poses(TS, POS, QUAT, target)
-        pos_b, quat_b = interpolate_poses(TS, POS, Slerp(TS, R.from_quat(QUAT)), target)
+        pos_b, quat_b = interpolate_poses(TS, POS, StableSlerp(TS, R.from_quat(QUAT)), target)
         np.testing.assert_array_equal(pos_a, pos_b)
         np.testing.assert_array_equal(quat_a, quat_b)
 

@@ -1,4 +1,5 @@
 from contextlib import ExitStack
+import os
 from pathlib import Path
 from robotdataprocess.data_loading.AirMuseumDataLoaderSLAM import AirMuseumDataLoaderSLAM
 from robotdataprocess.data_loading.ConstellationDataLoaderSLAM import ConstellationDataLoaderSLAM
@@ -9,6 +10,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestLoadDataset(unittest.TestCase):
     """DataLoaderSLAM.load_dataset sends exactly the right arguments to exactly one subclass loader."""
 
@@ -116,6 +118,7 @@ class TestLoadDataset(unittest.TestCase):
             get_path_mock.assert_not_called()
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestBaseClassAbstractMethods(unittest.TestCase):
     """The base DataLoaderSLAM's load_data and get_path must be overridden, so calling them directly raises."""
 

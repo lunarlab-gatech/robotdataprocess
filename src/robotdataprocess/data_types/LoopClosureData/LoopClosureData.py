@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 from ...utils.conversion_utils import col_to_dec_arr, dec_arr_to_float_arr
-from ...utils.math_utils import interpolate_poses
-from scipy.spatial.transform import Slerp
+from ...utils.math_utils import interpolate_poses, inverse_rotation, StableSlerp
 from ..Data import Data
 from .LoopClosureDataResult import LoopClosureDataResult
 from collections import Counter
@@ -385,7 +384,7 @@ class LoopClosureData(Data):
             return t, rot
         # This entry is the swapped half of the pair — invert so it's expressed
         # in the same direction as the canonical (non-swapped) entries.
-        rot_inv = rot.inv()
+        rot_inv = inverse_rotation(rot)
         return rot_inv.apply(-t), rot_inv
 
     def prune_duplicates(self):
@@ -431,7 +430,7 @@ class LoopClosureData(Data):
             ts_float = dec_arr_to_float_arr(pathData.timestamps)
             pos_float = dec_arr_to_float_arr(pathData.positions)
             quat_float = dec_arr_to_float_arr(pathData.orientations)
-            slerp = Slerp(ts_float, R.from_quat(quat_float))
+            slerp = StableSlerp(ts_float, R.from_quat(quat_float))
             cache[name] = (ts_float, pos_float, slerp)
 
         ts_float, pos_float, slerp = cache[name]
@@ -476,8 +475,8 @@ class LoopClosureData(Data):
             # Compute GT relative transform: T_A^{-1} * T_B
             R_a = R.from_quat(quat_a)
             R_b = R.from_quat(quat_b)
-            R_rel_gt = R_a.inv() * R_b
-            t_rel_gt = R_a.inv().apply(pos_b - pos_a)
+            R_rel_gt = inverse_rotation(R_a) * R_b
+            t_rel_gt = inverse_rotation(R_a).apply(pos_b - pos_a)
 
             # Estimated relative transform from this loop closure
             t_est = dec_arr_to_float_arr(self.translations[i])
@@ -487,7 +486,7 @@ class LoopClosureData(Data):
             translation_errors[i] = np.linalg.norm(t_est - t_rel_gt)
 
             # Rotation error: angle of R_gt^{-1} * R_est
-            R_diff = R_rel_gt.inv() * R_est
+            R_diff = inverse_rotation(R_rel_gt) * R_est
             rotation_errors[i] = np.degrees(R_diff.magnitude())
 
         self.results = LoopClosureDataResult(translation_errors=translation_errors, rotation_errors=rotation_errors)
@@ -542,7 +541,7 @@ class LoopClosureData(Data):
             transforms = [self._lc_transform_in_canonical_order(i, key) for i in idxs]
             for (t1, rot1), (t2, rot2) in itertools.combinations(transforms, 2):
                 translation_diffs.append(np.linalg.norm(t1 - t2))
-                rotation_diffs.append(np.degrees((rot1.inv() * rot2).magnitude()))
+                rotation_diffs.append(np.degrees((inverse_rotation(rot1) * rot2).magnitude()))
 
         prefix = f"{label}: " if label else ""
         msg = f"{prefix}{self.num_loop_closures} total loop closures, {num_dupes} duplicates ({num_unique} if deduplicated)"

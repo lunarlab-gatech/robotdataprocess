@@ -1,9 +1,11 @@
 import numpy as np
+import os
 from robotdataprocess import CameraData
 from robotdataprocess.data_loading.SensorCalibration import CameraType, SensorCalibration
 import unittest
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestSensorCalibration(unittest.TestCase):
     """SensorCalibration holds a robot's camera model(s) and extrinsics; the optional ones default to None."""
 

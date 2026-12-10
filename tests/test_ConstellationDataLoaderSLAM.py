@@ -2,6 +2,7 @@ from contextlib import ExitStack, redirect_stdout
 from decimal import Decimal
 import io
 import numpy as np
+import os
 from pathlib import Path
 from robotdataprocess import CameraData, CoordinateFrame, ImageData, NoDataNearTimeException, PathData, SequentialDataLookupParams
 from robotdataprocess.data_loading.ConstellationDataLoaderSLAM import ConstellationDataLoaderSLAM
@@ -156,6 +157,7 @@ class _ConstellationFixture(unittest.TestCase):
         stream.crop_data.assert_called_once_with(Decimal(start), Decimal(end))
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestConstellationCalibration(_ConstellationFixture):
     """get_calibration: camera model from camera_info, extrinsics composed from the measured constants."""
 
@@ -217,6 +219,7 @@ class TestConstellationCalibration(_ConstellationFixture):
                     self.gnss_cls.from_gpx.assert_not_called()
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestConstellationGroundTruth(_ConstellationFixture):
     """get_gt_pose: each robot's GPX track in one ENU frame, centred at the median of the drone's first 10 fixes."""
 
@@ -273,6 +276,7 @@ class TestConstellationGroundTruth(_ConstellationFixture):
         np.testing.assert_array_equal(float_times(gt), np.array([100.5, 101.0, 103.25]))
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestConstellationLoadGnssAndOrigin(_ConstellationFixture):
     """_load_gnss_and_origin: the requested tracks in order and the shared origin, loading every track once."""
 
@@ -290,6 +294,7 @@ class TestConstellationLoadGnssAndOrigin(_ConstellationFixture):
                 np.testing.assert_array_equal(origin, [5.5, 105.5, 205.5])
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestConstellationSensorStreams(_ConstellationFixture):
     """load_sensor_streams: topics, the GPX-span crop, the gravity correction, and its flags."""
 
@@ -412,6 +417,7 @@ class TestConstellationSensorStreams(_ConstellationFixture):
                 self.gnss_cls.from_gpx.assert_not_called()
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestConstellationV1_3(_ConstellationFixture):
     """V1.3: Go2's new GnssLogger log and antenna mount, and Thunderstrike's bag GPS with rangefinder heights, Here3+
     mount, 20 deg camera pitch, in-flight gravity correction and post-takeoff crop."""
@@ -503,6 +509,7 @@ class TestConstellationV1_3(_ConstellationFixture):
         np.testing.assert_allclose(calibration.T_OPT_to_GTF[:3, :3], self.GO2_KALIBR_R, atol=1e-5)
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestConstellationLoadData(_ConstellationFixture):
     """load_data: calibration, streams and ground truth packaged into DataParams per robot."""
 
@@ -588,6 +595,7 @@ class TestConstellationLoadData(_ConstellationFixture):
         self.gnss_cls.from_gpx.assert_not_called()
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestConstellationGetPath(unittest.TestCase):
     """ConstellationDataLoaderSLAM.get_path: one directory per version."""
 

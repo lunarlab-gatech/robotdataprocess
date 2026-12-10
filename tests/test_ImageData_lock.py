@@ -1,6 +1,7 @@
 import cv2
 from decimal import Decimal
 import numpy as np
+import os
 from pathlib import Path
 from robotdataprocess.data_types.Data import ROSMsgLibType
 from robotdataprocess.data_types.ImageData.ImageData import ImageData
@@ -40,6 +41,7 @@ class _EncodingFlippingImages:
         return self.images[idx]
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestImageDataEncodingLock(unittest.TestCase):
     """Locks ImageEncoding mappings not covered by test_ImageData.py."""
 
@@ -83,6 +85,7 @@ class TestImageDataEncodingLock(unittest.TestCase):
             self.assertEqual(E.to_dtype_and_channels(member), (dtype, channels))
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestImageDataLock(unittest.TestCase):
     """Locks ImageData behaviour not covered by test_ImageData.py."""
 

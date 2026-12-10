@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from ..data_types.SequentialData.NoDataNearTimeException import NoDataNearTimeException
+import functools
 import numpy as np
 from scipy.spatial import ConvexHull
 from scipy.spatial.distance import pdist
@@ -137,6 +138,46 @@ def interpolate_positions(ts: np.ndarray, pos: np.ndarray, target_ts: np.ndarray
     return p0 + (p1 - p0) * elapsed / duration
 
 
+@functools.lru_cache(maxsize=None)
+def _scipy_inv_negates_w() -> bool:
+    """ Whether the installed scipy's Rotation.inv() negates w (scipy 1.10) instead of conjugating (scipy 1.15). """
+    return bool(R.from_quat([0.0, 0.0, 0.0, 1.0]).inv().as_quat()[3] < 0)
+
+
+def inverse_rotation(rot: R) -> R:
+    """
+    Returns the inverse of ``rot`` as the conjugate quaternion [-x, -y, -z, w], as scipy 1.15's
+    Rotation.inv() does, so results don't depend on the installed scipy: scipy 1.10 (used with
+    Python 3.8) returns [x, y, z, -w] instead, the same rotation with the opposite sign.
+
+    Args:
+        rot (R): A single or stacked scipy Rotation.
+    Returns:
+        R: The inverse rotation(s).
+    """
+    inv: R = rot.inv()
+    if _scipy_inv_negates_w():
+        return R.from_quat(-inv.as_quat())
+    return inv
+
+
+class StableSlerp(Slerp):
+    """
+    A scipy Slerp whose per-interval rotations use ``inverse_rotation``, so interpolating across a
+    keyframe gap of exactly 180 deg turns the same way on every scipy version (scipy 1.10's inv()
+    sign convention turns it the other way). Validation and evaluation are scipy's own.
+
+    Attributes:
+        rotvecs: Rotation vector from each keyframe to the next.
+    """
+
+    rotvecs: np.ndarray
+
+    def __init__(self, times: Union[np.ndarray, Sequence[float]], rotations: R):
+        super().__init__(times, rotations)
+        self.rotvecs = (inverse_rotation(rotations[:-1]) * rotations[1:]).as_rotvec()
+
+
 def interpolate_poses(ts: np.ndarray, pos: np.ndarray,
                       quat_or_slerp: Union[np.ndarray, Slerp],
                       target_ts: np.ndarray, lerp_from_start: bool = False) -> tuple[np.ndarray, np.ndarray]:
@@ -148,8 +189,8 @@ def interpolate_poses(ts: np.ndarray, pos: np.ndarray,
         ts: (N,) float64 array of source timestamps (must be sorted ascending).
         pos: (N, 3) float64 array of positions.
         quat_or_slerp: Either an (N, 4) float64 array of quaternions in xyzw
-            format, or a pre-built ``scipy.spatial.transform.Slerp`` object.
-            Passing a pre-built ``Slerp`` avoids rebuilding it on every call,
+            format, or a pre-built ``StableSlerp`` object.
+            Passing a pre-built ``StableSlerp`` avoids rebuilding it on every call,
             which significantly speeds up repeated queries against the same
             trajectory.
         target_ts: (M,) float64 array of target timestamps. Must be within
@@ -170,7 +211,7 @@ def interpolate_poses(ts: np.ndarray, pos: np.ndarray,
     new_pos = interpolate_positions(ts, pos, target_ts, lerp_from_start)
 
     if isinstance(quat_or_slerp, np.ndarray):
-        slerp = Slerp(ts, R.from_quat(quat_or_slerp))
+        slerp = StableSlerp(ts, R.from_quat(quat_or_slerp))
     elif isinstance(quat_or_slerp, Slerp):
         slerp = quat_or_slerp
     else:

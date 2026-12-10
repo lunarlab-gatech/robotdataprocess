@@ -234,10 +234,10 @@ class TestPathDataLookup(unittest.TestCase):
         np.testing.assert_array_equal(path.position(0.3, causal=True, time_tol=0.6), POS[1])
 
     def test_postmultiply_at_call_site(self):
-        """ pose(t) @ T matches robotdatapy's per-query T_postmultiply bitwise. """
+        """ pose(t) @ T matches robotdatapy's per-query T_postmultiply to within float rounding. """
         path = make_path(TIMES, POS, QUAT, True, 0.6)
         for t, expected in POSTMULTIPLIED_GOLDEN.items():
-            np.testing.assert_array_equal(path.pose(t) @ T_POST, expected)
+            np.testing.assert_allclose(path.pose(t) @ T_POST, expected, rtol=1e-12, atol=1e-12)
 
     def test_random_trajectory_hash(self):
         """

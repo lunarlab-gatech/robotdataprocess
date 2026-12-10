@@ -2,6 +2,7 @@ from contextlib import ExitStack, redirect_stdout
 from decimal import Decimal
 import io
 import numpy as np
+import os
 from pathlib import Path
 from robotdataprocess import CameraData, CoordinateFrame, ImageData, SequentialDataLookupParams
 from robotdataprocess.data_loading.DataParams import DataParams
@@ -112,6 +113,7 @@ class _KimeraMultiFixture(unittest.TestCase):
                     True, None, ts_in_ns=True)
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestKimeraMultiLoadData(_KimeraMultiFixture):
     """KimeraMultiDataLoaderSLAM.load_data with every robotdataprocess reader mocked."""
 
@@ -255,6 +257,7 @@ class TestKimeraMultiLoadData(_KimeraMultiFixture):
         self.img_cls.from_ros1_bag.assert_not_called()
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestKimeraMultiHelpers(_KimeraMultiFixture):
     """get_calibration, get_gt_pose and load_sensor_streams on their own: each reads only what it returns."""
 
@@ -349,6 +352,7 @@ class TestKimeraMultiHelpers(_KimeraMultiFixture):
         self.img_cls.from_ros1_bag.assert_not_called()
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestKimeraMultiGetPath(unittest.TestCase):
     """KimeraMultiDataLoaderSLAM.get_path ignores the version: every sequence lives under one data dir."""
 

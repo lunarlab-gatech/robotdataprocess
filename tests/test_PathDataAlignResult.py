@@ -1,4 +1,5 @@
 import numpy as np
+import os
 from robotdataprocess.utils.PathDataAlignResult import PathDataAlignResult, PoseRelationErrors, TrajErrorStatistics
 from typing import Dict, List
 import unittest
@@ -21,6 +22,7 @@ def _relations(offset: float, with_ratio: bool) -> PoseRelationErrors:
                               _stats(offset + 40.0), _stats(offset + 50.0), ratio)
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestPathDataAlignResultToDict(unittest.TestCase):
     """to_dict: nested {metric: {relation: {stat: value}}} in declaration order, unset relations omitted."""
 

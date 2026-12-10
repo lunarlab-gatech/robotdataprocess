@@ -1,4 +1,5 @@
 import numpy as np
+import os
 from robotdataprocess import CameraData
 from robotdataprocess.data_loading.DataParams import DataParams
 from robotdataprocess.data_loading.SensorCalibration import SensorCalibration
@@ -7,6 +8,7 @@ import unittest
 from unittest.mock import sentinel
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestDataParamsLoaders(unittest.TestCase):
     """ DataParams' load_* accessors, defaults and cached time_range. """
 

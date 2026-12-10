@@ -1,4 +1,5 @@
 import numpy as np
+import os
 from pathlib import Path
 from robotdataprocess import CameraData, CoordinateFrame
 from robotdataprocess.data_loading.Go2DataLoaderSLAM import Go2DataLoaderSLAM
@@ -16,6 +17,7 @@ def _rotation(R: np.ndarray) -> np.ndarray:
     return T
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestGo2DataLoaderSLAM(unittest.TestCase):
     """Go2DataLoaderSLAM read from real Kalibr files on disk, checked against the transforms computed by hand."""
 

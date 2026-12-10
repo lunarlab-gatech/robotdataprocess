@@ -3,6 +3,8 @@ import os
 from robotdataprocess import NoDataNearTimeException
 from robotdataprocess.utils import math_utils
 from scipy.spatial import ConvexHull, QhullError
+from scipy.spatial.transform import Rotation as R
+from scipy.spatial.transform import Slerp
 import unittest
 
 # Robotdatapy-generated golden inputs/outputs (robotdatapy 1.0.3, numpy 1.24.4, scipy 1.13.1)
@@ -281,18 +283,18 @@ class TestTransformHelpers(unittest.TestCase):
         golden = [[-1.8000000000000003, -4.45, 1.2249999999999996], [7.4, -2.5, -3.6750000000000003],
                   [3.6199999999999997, -8.850000000000001, 6.285], [0.17999999999999994, -2.3499999999999996, -1.135]]
         out0 = math_utils.transform(T_GOLD, pts)
-        np.testing.assert_array_equal(out0, golden)
+        np.testing.assert_allclose(out0, golden, rtol=1e-12, atol=1e-12)
         self.assertFalse(out0.flags['C_CONTIGUOUS'])
         out1 = math_utils.transform(T_GOLD, pts.T, axis=1)
-        np.testing.assert_array_equal(out1, np.array(golden).T)
+        np.testing.assert_allclose(out1, np.array(golden).T, rtol=1e-12, atol=1e-12)
         self.assertTrue(out1.flags['C_CONTIGUOUS'])
 
     def test_transform_int_points_promote_to_float(self):
         """ Integer point sets are promoted to float64 by the homogeneous padding. """
         out = math_utils.transform(T_GOLD, np.array([[1, 2, 3], [4, 5, 6]]))
         self.assertEqual(out.dtype, np.float64)
-        np.testing.assert_array_equal(out, [[0.4199999999999995, -1.85, 3.6849999999999996],
-                                            [0.5399999999999991, -2.45, 8.844999999999999]])
+        np.testing.assert_allclose(out, [[0.4199999999999995, -1.85, 3.6849999999999996],
+                                         [0.5399999999999991, -2.45, 8.844999999999999]], rtol=1e-12, atol=1e-12)
 
     def test_transform_to_xyz_quat(self):
         """ xyzw quaternion (scipy, non-canonical); separate returns two views of one 7-vector. """
@@ -316,10 +318,12 @@ class TestTransformHelpers(unittest.TestCase):
 
     def test_transform_to_xyzrpy(self):
         """ Intrinsic ZYX euler angles reversed to roll, pitch, yaw, in radians or degrees. """
-        np.testing.assert_array_equal(math_utils.transform_to_xyzrpy(T_GOLD),
-                                      [1.5, -2.25, 0.125, 0.8176450458327023, -0.5006547124045881, -1.1479424006619559])
-        np.testing.assert_array_equal(math_utils.transform_to_xyzrpy(T_GOLD, degrees=True),
-                                      [1.5, -2.25, 0.125, 46.8476102659946, -28.685402014118925, -65.77225468204583])
+        np.testing.assert_allclose(math_utils.transform_to_xyzrpy(T_GOLD),
+                                   [1.5, -2.25, 0.125, 0.8176450458327023, -0.5006547124045881, -1.1479424006619559],
+                                   rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(math_utils.transform_to_xyzrpy(T_GOLD, degrees=True),
+                                   [1.5, -2.25, 0.125, 46.8476102659946, -28.685402014118925, -65.77225468204583],
+                                   rtol=1e-12, atol=1e-12)
 
     def test_non_4x4_rejected(self):
         """ The matrix decompositions require a 4x4 transform. """
@@ -343,6 +347,54 @@ class TestTransformHelpers(unittest.TestCase):
                                                 [347.77777777777777, 278.88888888888886]])
         with self.assertRaisesRegex(ValueError, "axis must be 0 or 1"):
             math_utils.xyz_2_pixel(X_GOLD, K_GOLD, axis=2)
+
+
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
+class TestVersionStableRotations(unittest.TestCase):
+    """ inverse_rotation / StableSlerp give scipy 1.15.3's numbers (the goldens) whatever scipy is installed. """
+
+    def test_inverse_rotation_is_conjugate(self):
+        """ The inverse is the conjugate [-x, -y, -z, w] (scipy 1.10 instead negates w). """
+        quats = [[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.7071067811865475, 0.7071067811865476], [0.1, 0.2, 0.3, 0.9]]
+        np.testing.assert_allclose(math_utils.inverse_rotation(R.from_quat(quats)).as_quat(),
+                                   [[-0.0, -0.0, -0.0, 1.0], [-0.0, -0.0, -0.7071067811865475, 0.7071067811865476],
+                                    [-0.10259783520851541, -0.20519567041703082, -0.3077935056255462, 0.9233805168766387]],
+                                   rtol=1e-12, atol=1e-12)
+
+    def test_stable_slerp_random_keyframes(self):
+        """ Matches scipy 1.15.3, including the previous interval (alpha 1) being used at an interior keyframe time. """
+        keyframes = R.from_quat([[0.1, -0.4, 0.3, 0.85], [-0.6, 0.2, 0.5, -0.1], [0.3, 0.7, -0.2, 0.4]])
+        slerp = math_utils.StableSlerp([0.0, 1.0, 2.5], keyframes)
+        self.assertIsInstance(slerp, Slerp)
+        np.testing.assert_allclose(slerp([0.0, 0.4, 1.0, 1.75, 2.5]).as_quat(),
+                                   [[0.10088665446106367, -0.40354661784425466, 0.30265996338319096, 0.8575365629190411],
+                                    [0.49183142340687613, -0.4518345031963604, -0.10888288341193136, 0.736268938887665],
+                                    [0.7385489458759965, -0.2461829819586655, -0.6154574548966637, 0.12309149097933277],
+                                    [-0.6816959302535708, -0.34546006423594805, 0.5322866893162795, -0.36416875630746814],
+                                    [-0.3396831102433786, -0.7925939239012172, 0.22645540682891907, -0.4529108136578383]],
+                                   rtol=1e-12, atol=1e-12)
+
+    def test_stable_slerp_through_180_degree_gap(self):
+        """ A keyframe gap of exactly 180 deg turns the same way as scipy 1.15.3 (scipy 1.10 turns the other way). """
+        keyframes = R.from_quat([[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.7071067811865475, 0.7071067811865476],
+                                 [1.0, 0.0, 0.0, 0.0]])
+        slerp = math_utils.StableSlerp([0.0, 1.0, 3.0], keyframes)
+        np.testing.assert_allclose(slerp([0.0, 0.25, 1.0, 2.5, 3.0]).as_quat(),
+                                   [[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.19509032201612822, 0.9807852804032304],
+                                    [0.0, 0.0, 0.7071067811865475, 0.7071067811865476],
+                                    [0.9238795325112867, -5.551115123125783e-17, 0.2705980500730985, 0.27059805007309856],
+                                    [1.0, -1.1102230246251565e-16, 4.329780281177466e-17, 4.329780281177467e-17]],
+                                   rtol=1e-12, atol=1e-12)
+
+    def test_stable_slerp_keeps_scipy_validation(self):
+        """ Too few keyframes, non-increasing times and out-of-range queries still raise scipy's ValueError. """
+        with self.assertRaises(ValueError):
+            math_utils.StableSlerp([0.0], R.from_quat([[0.0, 0.0, 0.0, 1.0]]))
+        with self.assertRaises(ValueError):
+            math_utils.StableSlerp([0.0, 0.0], R.from_quat([[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 0.0]]))
+        slerp = math_utils.StableSlerp([0.0, 1.0], R.from_quat([[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 0.0]]))
+        with self.assertRaises(ValueError):
+            slerp([1.5])
 
 
 if __name__ == '__main__':

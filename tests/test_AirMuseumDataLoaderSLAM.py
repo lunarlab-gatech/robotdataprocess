@@ -2,6 +2,7 @@ from contextlib import ExitStack, redirect_stdout
 from decimal import Decimal
 import io
 import numpy as np
+import os
 from pathlib import Path
 from robotdataprocess import CameraData, CoordinateFrame, ImageData, SequentialDataLookupParams, TransformType
 from robotdataprocess.data_loading.AirMuseumDataLoaderSLAM import AirMuseumDataLoaderSLAM
@@ -210,6 +211,7 @@ class _AirMuseumFixture(unittest.TestCase):
         return matches[0]
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestAirMuseumLoadData(_AirMuseumFixture):
     """AirMuseumDataLoaderSLAM.load_data with every robotdataprocess reader mocked."""
 
@@ -451,6 +453,7 @@ class TestAirMuseumLoadData(_AirMuseumFixture):
         self.assertEqual(AirMuseumDataLoaderSLAM.NAME_TO_FRAME_MAP, self.FRAMES)
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestAirMuseumHelpers(_AirMuseumFixture):
     """get_calibration, get_gt_pose and load_sensor_streams on their own: each reads only what it returns."""
 
@@ -551,6 +554,7 @@ class TestAirMuseumHelpers(_AirMuseumFixture):
         self.cam_cls.from_kalibr_stereo.assert_not_called()
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestAirMuseumGetPath(unittest.TestCase):
     """AirMuseumDataLoaderSLAM.get_path."""
 
