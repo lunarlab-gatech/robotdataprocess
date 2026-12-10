@@ -17,6 +17,9 @@ class ConstellationDataLoaderSLAM(DataLoaderSLAM):
     """
     Dataloader for the Constellation dataset: one ROS2 bag and one phone-recorded GPX track per robot, with
     the GPX track (in a shared ENU frame) as position-only ground truth.
+
+    Warning:
+        This class and its functions have not been human verified yet.
     """
 
     # Robots in the dataset
