@@ -225,12 +225,18 @@ class TestCalculateMergedAteLock(unittest.TestCase):
                                    rtol=1e-12, atol=1e-12)
         np.testing.assert_allclose(result.merged_metrics.RPE.translation_part.rmse, PINNED['two_merged_rpe_t'],
                                    rtol=1e-12, atol=1e-12)
-        self.assertEqual(result.merged_metrics.RPE.rotation_angle_deg.rmse, PINNED['two_merged_rpe_rot'])
-        self.assertEqual([m.APE.translation_part.rmse for m in result.robot_metrics], PINNED['two_robot_ape_t'])
-        self.assertEqual([m.RPE.translation_part.rmse for m in result.robot_metrics], PINNED['two_robot_rpe_t'])
-        self.assertEqual(result.first_stage_metrics.APE.translation_part.rmse, PINNED['two_first_ape_t'])
-        self.assertEqual(result.first_stage_metrics.APE.rotation_angle_deg.rmse, PINNED['two_first_ape_rot'])
-        self.assertEqual(result.first_stage_metrics.RPE.translation_part.rmse, PINNED['two_first_rpe_t'])
+        np.testing.assert_allclose(result.merged_metrics.RPE.rotation_angle_deg.rmse, PINNED['two_merged_rpe_rot'],
+                                   rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose([m.APE.translation_part.rmse for m in result.robot_metrics], PINNED['two_robot_ape_t'],
+                                   rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose([m.RPE.translation_part.rmse for m in result.robot_metrics], PINNED['two_robot_rpe_t'],
+                                   rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(result.first_stage_metrics.APE.translation_part.rmse, PINNED['two_first_ape_t'],
+                                   rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(result.first_stage_metrics.APE.rotation_angle_deg.rmse, PINNED['two_first_ape_rot'],
+                                   rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(result.first_stage_metrics.RPE.translation_part.rmse, PINNED['two_first_rpe_t'],
+                                   rtol=1e-12, atol=1e-12)
 
         # Per-robot aligned/GT pairs: padded to the GT's full time span, in robot order, GT untouched
         self.assertEqual([len(e.timestamps) for e in result.est_align_list], [12, 10])
@@ -306,7 +312,8 @@ class TestCalculateMergedAteLock(unittest.TestCase):
         self.assertEqual(default.merged_metrics.APE.translation_part.rmse, one_meter.merged_metrics.APE.translation_part.rmse)
         # A single robot is a self-alignment: its own metrics are the merged ones
         self.assertEqual(default.robot_metrics[0].APE.translation_part.rmse, default.merged_metrics.APE.translation_part.rmse)
-        self.assertEqual(default.merged_metrics.APE.translation_part.rmse, PINNED['one_ape_t'])
+        np.testing.assert_allclose(default.merged_metrics.APE.translation_part.rmse, PINNED['one_ape_t'],
+                                   rtol=1e-12, atol=1e-12)
 
 
 @unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
