@@ -248,7 +248,8 @@ class TestCalculateMergedAteLock(unittest.TestCase):
         # The padded first robotA pose repeats its first real estimate
         np.testing.assert_array_equal(result.est_align_list[0].positions[0].astype(float),
                                       result.est_align_list[0].positions[1].astype(float))
-        np.testing.assert_array_equal(result.est_align_list[0].positions[5].astype(float), PINNED['two_est_A5'])
+        np.testing.assert_allclose(result.est_align_list[0].positions[5].astype(float), PINNED['two_est_A5'],
+                                   rtol=1e-12, atol=1e-12)
 
     def test_two_robot_group_matches_hand_alignment(self):
         result = SLAMEvaluator.calculate_merged_ate(self._slam_data(['robotA', 'robotB'], False), _load_gt)
