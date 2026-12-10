@@ -20,7 +20,10 @@ Install from Source
    cd robotdataprocess
    git submodule init
    git submodule update
+   ./scripts/install_system_deps.sh
    pip install .
+
+``install_system_deps.sh`` installs the non-Python system libraries (via ``apt-get``, so Debian/Ubuntu only).
 
 ROS Setup (Optional)
 --------------------
