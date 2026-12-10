@@ -4,6 +4,7 @@ import io
 import multiprocessing
 from multiprocessing.shared_memory import SharedMemory
 import numpy as np
+import os
 import queue
 from rich.console import Console
 from rich.table import Table
@@ -342,6 +343,7 @@ class TestSingleDataPublisherInitLock(_RosPublisherLockBase):
         self.assertEqual(pub.timer, self.node.create_timer.return_value)
         self.assertEqual(self._ros2_logs(), ['robotdataprocess_publisher__cam_img intialized!'])
 
+    @unittest.skipIf(os.getenv("SKIP_ROS2_TESTS") == "True", "ROS2 not installed")
     def test_init_rclpy_latched_qos_and_explicit_type(self):
         """Latched ROS2 publisher uses a TRANSIENT_LOCAL/RELIABLE QoS of depth 10; type is forwarded."""
         qos_module = ModuleImporter.get_module('rclpy.qos')
@@ -893,6 +895,7 @@ class TestTimerCallbackFinishLock(_RosPublisherLockBase):
         logs = [c[0][0] for c in rospy.loginfo.call_args_list]
         self.assertEqual(logs, ['Finished publishing.', 'Waiting for worker processes to finish...', 'Node destroyed.'])
 
+    @unittest.skipIf(os.getenv("SKIP_ROS2_TESTS") == "True", "ROS2 not installed")
     def test_latched_waits_for_stop_event(self):
         """A latched publisher stays alive after its last message until the stop event is set."""
         pub = self._make_pub(_FakeData([1.0]), latched=True)
@@ -989,6 +992,7 @@ class TestPublisherProcessEntryLock(_RosPublisherLockBase):
         self.assertIn("Exception in publisher for topic '/t':", out.getvalue())
         self.assertTrue(out.getvalue().rstrip().endswith('ValueError: boom'))
 
+    @unittest.skipIf(os.getenv("SKIP_ROS2_TESTS") == "True", "ROS2 not installed")
     def test_ros2_node_name_args_and_spin(self):
         """ROS2 entry creates a named node, forwards args, spins with a 2 s timeout until finished."""
         rclpy = self._start_rclpy()
@@ -1005,6 +1009,7 @@ class TestPublisherProcessEntryLock(_RosPublisherLockBase):
                                             self.stop_event, True, 2, False, None, True, mode)])
         spin_once.assert_called_once_with(node, timeout_sec=2.0)
 
+    @unittest.skipIf(os.getenv("SKIP_ROS2_TESTS") == "True", "ROS2 not installed")
     def test_ros2_inits_rclpy_when_needed_and_exits_when_not_ok(self):
         """rclpy.init runs only when not ok; the spin loop exits once rclpy is no longer ok."""
         rclpy = ModuleImporter.get_module('rclpy')
@@ -1027,6 +1032,7 @@ class TestPublisherProcessEntryLock(_RosPublisherLockBase):
         self.assertTrue(real_ok())
         self.init_calls[0][1].destroy_node()
 
+    @unittest.skipIf(os.getenv("SKIP_ROS2_TESTS") == "True", "ROS2 not installed")
     def test_ros2_exceptions_are_printed(self):
         """Errors inside the ROS2 entry are printed, not raised."""
         self._start_rclpy()
@@ -1139,6 +1145,7 @@ class TestClockPublisherLock(_RosPublisherLockBase):
             RosPublisher._run_clock_publisher_process(ROSMsgLibType.ROSBAGS, 0.0, self.stop_event, self.all_done)
         self.assertEqual(out.getvalue(), '')
 
+    @unittest.skipIf(os.getenv("SKIP_ROS2_TESTS") == "True", "ROS2 not installed")
     def test_ros2_clock_messages_timer_and_finish(self):
         """ROS2: steady 100 Hz timer on /clock, exact sec/nanosec, timer cancelled when done."""
         rclpy = ModuleImporter.get_module('rclpy')
@@ -1181,6 +1188,7 @@ class TestClockPublisherLock(_RosPublisherLockBase):
         self.assertEqual(stats['/clock']['inst_hz'], 1.0 / 1.25)
         seen['node'].destroy_node()
 
+    @unittest.skipIf(os.getenv("SKIP_ROS2_TESTS") == "True", "ROS2 not installed")
     def test_ros2_reuses_initialised_rclpy_and_stops_immediately(self):
         """ROS2: no second rclpy.init when already ok; a pre-set stop event publishes nothing."""
         rclpy = ModuleImporter.get_module('rclpy')
@@ -1328,6 +1336,7 @@ class TestPublishDataMultiprocessLock(_RosPublisherLockBase):
                                        ('join', '/s', True), ('join', '/clock', True)])
         self.assertEqual(self.manager.shutdown_calls, 1)
 
+    @unittest.skipIf(os.getenv("SKIP_ROS2_TESTS") == "True", "ROS2 not installed")
     def test_shutdown_handling_per_libtype(self):
         """ROS2 shuts rclpy down only if ok; ROS1 does nothing; other libtypes raise."""
         rclpy = ModuleImporter.get_module('rclpy')
