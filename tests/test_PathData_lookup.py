@@ -29,8 +29,10 @@ POSTMULTIPLIED_GOLDEN = {
           [-0.19047619047619047, -0.6190476190476192, 0.7619047619047621, -0.9095238095238096],
           [0.38095238095238104, -0.761904761904762, -0.523809523809524, -0.08095238095238096], [0.0, 0.0, 0.0, 1.0]],
 }
-RANDOM_HASH_GOLDEN = {True: ('9576d2fc7d0c704f346f39457088bc38b08cdf768217260f3b5f736a9f6100af', 137),
+RANDOM_HASH_GOLDEN = {True: ('5d31fa79ae296fadf6219665a8af1fddb24027241c10bf2e9fe73504bbad2fc8', 137),
                       False: ('2f30198891ffc8bbf9f8275d11dc1c14b6f1b7240f92ac0fe34540097127f7da', 0)}
+RANDOM_INTERP_GOLDEN_PATH = Path(__file__).parent / 'files' / 'test_PathData_lookup' / 'random_trajectory_interp_golden.npz'
+RANDOM_INTERP_ROTATION_ATOL = 1e-12  # scipy's Slerp/Rotation output varies by ~1e-16 across versions
 CSV_ROWS_GOLDEN = (b'#timestamp_kf,x,y,z,qx,qy,qz,qw\r\n0,1.1,-2.3,0.7,0.9,0.1,0.2,0.3\r\n'
                    b'249999999,1.9,-2.0,0.3,0.9238795325112867,0.0,0.0,0.38268343236508984\r\n'
                    b'499999999,3.3,-1.1,-0.2,0.7,-0.3,0.1,0.5\r\n999999999,2.7,0.4,-1.3,0.5,0.5,0.5,0.5\r\n'
@@ -238,7 +240,11 @@ class TestPathDataLookup(unittest.TestCase):
             np.testing.assert_array_equal(path.pose(t) @ T_POST, expected)
 
     def test_random_trajectory_hash(self):
-        """ 1067 queries (incl. out-of-tolerance ones) over a 200-pose epoch-time trajectory hash to the golden. """
+        """
+        1067 queries (incl. out-of-tolerance ones) over a 200-pose epoch-time trajectory hash to the golden. With
+        interp=True the Slerp-derived orientation and T_WB are instead compared to a stored golden within
+        RANDOM_INTERP_ROTATION_ATOL, as their last bits depend on the scipy version.
+        """
         rng = np.random.default_rng(12345)
         n = 200
         times = np.cumsum(rng.uniform(0.01, 0.2, n)) + 1.7e9
@@ -252,17 +258,32 @@ class TestPathDataLookup(unittest.TestCase):
                 path = make_path(times, pos, quat, interp, 0.15)
                 digest = hashlib.sha256()
                 raises = 0
+                T_WBs: List[np.ndarray] = []
+                orientations: List[np.ndarray] = []
                 for t in queries:
                     try:
-                        digest.update(path.T_WB(t).tobytes())
+                        T_WB: np.ndarray = path.T_WB(t)
+                        if not interp:
+                            digest.update(T_WB.tobytes())
                         digest.update(path.position(t).tobytes())
-                        digest.update(path.orientation(t).tobytes())
+                        orientation: np.ndarray = path.orientation(t)
+                        if not interp:
+                            digest.update(orientation.tobytes())
                         digest.update(np.asarray(path.idx(t), dtype=np.int64).tobytes())
                         digest.update(np.float64(path.nearest_time(t)).tobytes())
+                        T_WBs.append(T_WB)
+                        orientations.append(orientation)
                     except NoDataNearTimeException:
                         raises += 1
                         digest.update(b"raise")
                 self.assertEqual((digest.hexdigest(), raises), (golden_hash, golden_raises))
+
+                # Interpolated rotations are checked within tolerance instead of by hash
+                if interp:
+                    golden = np.load(RANDOM_INTERP_GOLDEN_PATH)
+                    np.testing.assert_allclose(np.array(T_WBs), golden['T_WB'], rtol=0, atol=RANDOM_INTERP_ROTATION_ATOL)
+                    np.testing.assert_allclose(np.array(orientations), golden['orientation'], rtol=0,
+                                               atol=RANDOM_INTERP_ROTATION_ATOL)
 
     def test_duplicate_times(self):
         """ An exact query on duplicated times: position is nan (0/0), orientation/pose raise Slerp's ValueError. """
