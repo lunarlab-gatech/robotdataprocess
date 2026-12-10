@@ -14,7 +14,7 @@ classifiers = [
     "Operating System :: POSIX :: Linux",
 ]
 dependencies = ["coverage",
-                "evo",
+                "evo==1.31.1",
                 "matplotlib",
 
                 # NumPy pin for successful build with ROS2
@@ -23,7 +23,7 @@ dependencies = ["coverage",
                 "numpy; python_version >= '3.12'",
 
                 "opencv-python",
-                "open3d",
+                "open3d==0.19.0",
                 "pymupdf",
 
                 # pyproj pins: newest release supporting each Python version

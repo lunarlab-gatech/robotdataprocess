@@ -984,8 +984,8 @@ class TestPathData(unittest.TestCase):
                                   google_maps_scale_bar_loc="top-left")
         plt.close(fig)
 
-    def test_visualize_2D_background_image_attribution(self):
-        """ Test background_image_attribution_fontsize credits Esri at that size, and no credit is drawn by default. """
+    def test_visualize_2D_background_image_no_attribution(self):
+        """ Test that a background image is drawn without any credit text, and no attribution option exists. """
         path = PathData("robot", np.array([0.0, 1.0], dtype=object),
                         np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 0.0]], dtype=object),
                         np.array([[0, 0, 0, 1], [0, 0, 0, 1]], dtype=object), CoordinateFrame.FLU)
@@ -995,17 +995,15 @@ class TestPathData(unittest.TestCase):
 
             fig, ax = plt.subplots()
             PathData.visualize_2D([path], [False], ['#FF0000'], ['A'], ax=ax, background_image_path=img_path,
-                                  background_image_x_edge=10.0, background_image_attribution_fontsize=12)
-            self.assertEqual([t.get_text() for t in ax.texts],
-                             ["Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community"])
-            self.assertEqual(ax.texts[0].get_fontsize(), 12)
-            self.assertIs(ax.texts[0].get_transform(), ax.transAxes)
+                                  background_image_x_edge=10.0)
+            self.assertEqual(len(ax.images), 1)
+            self.assertEqual(len(ax.texts), 0)
             plt.close(fig)
 
             fig, ax = plt.subplots()
-            PathData.visualize_2D([path], [False], ['#FF0000'], ['A'], ax=ax, background_image_path=img_path,
-                                  background_image_x_edge=10.0)
-            self.assertEqual(len(ax.texts), 0)
+            with self.assertRaises(TypeError):
+                PathData.visualize_2D([path], [False], ['#FF0000'], ['A'], ax=ax, background_image_path=img_path,
+                                      background_image_x_edge=10.0, background_image_attribution_fontsize=12)
             plt.close(fig)
 
     def test_visualize_2D_only_type1_fonts(self):

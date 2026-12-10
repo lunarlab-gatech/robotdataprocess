@@ -1,7 +1,10 @@
 import cv2
 import numpy as np
 import os
+from pathlib import Path
+import subprocess
 import tempfile
+from typing import List
 import unittest
 import unittest.mock
 from robotdataprocess.utils.VideoGenerator import VideoGenerator
@@ -30,6 +33,81 @@ class TestComputeFrameTimes(unittest.TestCase):
         """ Test ValueError when the combined timestamp range isn't positive. """
         with self.assertRaises(ValueError):
             self.gen.compute_frame_times([(1.0, 1.0)], video_duration_sec=1.0)
+
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
+class TestReencodeToH264(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.path: Path = Path(self.tmp_dir.name) / "video.mp4"
+        self.path.write_bytes(b"original")
+        self.temp_path: Path = Path(self.tmp_dir.name) / "video.tmp_h264.mp4"
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def _write_reencoded_file(self, *args, **kwargs) -> object:
+        """ Popen side effect standing in for ffmpeg writing its output, then returning the mock's return_value. """
+        self.temp_path.write_bytes(b"reencoded")
+        return unittest.mock.DEFAULT
+
+    def _fake_ffmpeg(self, stdout_lines: List[str], returncode: int) -> unittest.mock.MagicMock:
+        """ Builds a fake subprocess.Popen that writes the re-encoded temp file and emits the given progress lines. """
+        process = unittest.mock.MagicMock()
+        process.stdout = iter(stdout_lines)
+        process.stderr.read.return_value = "fake ffmpeg stderr"
+        process.returncode = returncode
+        popen = unittest.mock.MagicMock(side_effect=self._write_reencoded_file)
+        popen.return_value.__enter__.return_value = process
+        return popen
+
+    @unittest.mock.patch('robotdataprocess.utils.VideoGenerator.tqdm.tqdm')
+    @unittest.mock.patch('robotdataprocess.utils.VideoGenerator.subprocess.run')
+    def test_progress_skips_unavailable_out_time(self, mock_run, mock_tqdm):
+        """ Test that out_time_ms=N/A lines leave the bar in place, and later values still advance it (capped at duration). """
+        mock_run.return_value.stdout = "2.0\n"
+        lines = ["frame=1\n", "out_time_ms=N/A\n", "progress=continue\n", "out_time_ms=500000\n",
+                 "out_time_ms=N/A\n", "out_time_ms=1500000\n", "out_time_ms=3000000\n", "progress=end\n"]
+        with unittest.mock.patch('robotdataprocess.utils.VideoGenerator.subprocess.Popen', self._fake_ffmpeg(lines, 0)):
+            VideoGenerator.reencode_to_h264(self.path)
+
+        pbar = mock_tqdm.return_value
+        self.assertEqual(mock_tqdm.call_args.kwargs["total"], 2.0)
+        self.assertEqual([c.args[0] for c in pbar.update.call_args_list], [0.5, 1.0, 0.5])
+        pbar.close.assert_called_once()
+        self.assertEqual(self.path.read_bytes(), b"reencoded")
+        self.assertFalse(self.temp_path.exists())
+
+    @unittest.mock.patch('robotdataprocess.utils.VideoGenerator.subprocess.run', side_effect=FileNotFoundError)
+    def test_missing_ffprobe_raises(self, mock_run):
+        """ Test RuntimeError when ffprobe isn't installed. """
+        with self.assertRaisesRegex(RuntimeError, "ffprobe is required"):
+            VideoGenerator.reencode_to_h264(self.path)
+
+    @unittest.mock.patch('robotdataprocess.utils.VideoGenerator.subprocess.run',
+                         side_effect=subprocess.CalledProcessError(1, "ffprobe", stderr="moov atom not found"))
+    def test_failing_ffprobe_raises(self, mock_run):
+        """ Test RuntimeError carrying ffprobe's stderr when it can't read the file. """
+        with self.assertRaisesRegex(RuntimeError, "(?s)ffprobe failed.*moov atom not found"):
+            VideoGenerator.reencode_to_h264(self.path)
+
+    @unittest.mock.patch('robotdataprocess.utils.VideoGenerator.subprocess.Popen', side_effect=FileNotFoundError)
+    @unittest.mock.patch('robotdataprocess.utils.VideoGenerator.subprocess.run')
+    def test_missing_ffmpeg_raises(self, mock_run, mock_popen):
+        """ Test RuntimeError when ffmpeg isn't installed. """
+        mock_run.return_value.stdout = "2.0\n"
+        with self.assertRaisesRegex(RuntimeError, "ffmpeg is required"):
+            VideoGenerator.reencode_to_h264(self.path)
+
+    @unittest.mock.patch('robotdataprocess.utils.VideoGenerator.subprocess.run')
+    def test_failing_ffmpeg_raises_and_keeps_original(self, mock_run):
+        """ Test RuntimeError carrying ffmpeg's stderr on a non-zero exit, leaving the original file untouched. """
+        mock_run.return_value.stdout = "2.0\n"
+        with unittest.mock.patch('robotdataprocess.utils.VideoGenerator.subprocess.Popen',
+                                 self._fake_ffmpeg(["progress=end\n"], 1)):
+            with self.assertRaisesRegex(RuntimeError, "(?s)ffmpeg failed.*fake ffmpeg stderr"):
+                VideoGenerator.reencode_to_h264(self.path)
+        self.assertEqual(self.path.read_bytes(), b"original")
 
 @unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
 class TestInterpolateXYAtTimes(unittest.TestCase):
