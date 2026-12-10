@@ -1,3 +1,4 @@
+import dataclasses
 from decimal import Decimal
 import numpy as np
 import os
@@ -6,7 +7,10 @@ from pyproj.exceptions import ProjError
 from robotdataprocess import CoordinateFrame
 from robotdataprocess.data_types.GNSSData import GNSSData
 from robotdataprocess.data_types.PathData import PathData
+from robotdataprocess.ros.Ros2BagWrapper import Ros2BagWrapper
+from rosbags.typesys import Stores
 import tempfile
+from typing import Dict, List
 from test_utils import skip_if_proj_grid_offline
 import unittest
 
@@ -14,6 +18,12 @@ import unittest
 class TestGNSSData(unittest.TestCase):
 
     FIXTURE_DIR = Path('.', 'tests', 'files', 'test_GNSSData', 'test_from_gpx').absolute()
+    GNSSLOGGER_FIXTURE_DIR = Path('.', 'tests', 'files', 'test_GNSSData', 'test_from_gnsslogger_txt').absolute()
+    PX4_MSGS_DIR = Path('.', 'tests', 'files', 'test_GNSSData', 'test_from_ros2_bag', 'msgs').absolute()
+    FIX_HEADER = ('# Fix,Provider,LatitudeDegrees,LongitudeDegrees,AltitudeMeters,SpeedMps,AccuracyMeters,'
+                  'BearingDegrees,UnixTimeMillis,SpeedAccuracyMps,BearingAccuracyDegrees,elapsedRealtimeNanos,'
+                  'VerticalAccuracyMeters,MockLocation,NumberOfUsedSignals,VerticalSpeedAccuracyMps,SolutionType,'
+                  'ExtraKeyValuePairs\n')
     GPX11_NS = 'http://www.topografix.com/GPX/1/1'
     VALID_TRKPT = '<trkpt lat="1.5" lon="2.5"><ele>3.5</ele><time>2024-03-10T00:00:01Z</time></trkpt>'
 
@@ -22,6 +32,24 @@ class TestGNSSData(unittest.TestCase):
         """ Wraps ``body`` in a <gpx> root element, omitting the namespace if ``xmlns`` is empty. """
         ns_attr = f' xmlns="{xmlns}"' if xmlns else ''
         return f'<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="test"{ns_attr}>{body}</gpx>'
+
+    @classmethod
+    def _write_sensor_gps_bag(cls, bag_path: Path, topic: str, rows: List[Dict]) -> None:
+        """
+        Writes a ROS2 bag with one px4_msgs/SensorGps message per row, setting the fields named in the row and
+        zeroing the rest. Each message is received 3.4 s after its ``time_utc_usec``, so that a reader using
+        receive times instead of GPS UTC times would fail.
+        """
+        typestore = Ros2BagWrapper._create_typestore_with_external_msgs(Stores.ROS2_HUMBLE, cls.PX4_MSGS_DIR)
+        msg_class = typestore.types['px4_msgs/msg/SensorGps']
+        defaults: Dict = {'int': 0, 'float': 0.0, 'bool': False}
+        with Ros2BagWrapper._create_writer2(bag_path) as writer:
+            conn = writer.add_connection(topic, 'px4_msgs/msg/SensorGps', typestore=typestore)
+            for row in rows:
+                fields: Dict = {f.name: defaults[f.type] for f in dataclasses.fields(msg_class) if f.type in defaults}
+                fields.update(row)
+                receive_time_ns: int = fields['time_utc_usec'] * 1000 + 3_400_000_000
+                writer.write(conn, receive_time_ns, typestore.serialize_cdr(msg_class(**fields), conn.msgtype))
 
     def test_from_gpx(self):
         """ Test that only track points are loaded, with exact Decimal values, UTC timestamps, fix, and sat. """
@@ -109,6 +137,116 @@ class TestGNSSData(unittest.TestCase):
                     gpx_path.write_text(text)
                     with self.assertRaisesRegex(ValueError, message):
                         GNSSData.from_gpx(gpx_path, 'gnss_link', GNSSData.AltitudeReference.UNKNOWN)
+
+    def test_from_gnsslogger_txt(self):
+        """ Test that only Fix rows of the requested provider are loaded, with exact Decimal values and ms timestamps. """
+        txt_path = self.GNSSLOGGER_FIXTURE_DIR / 'gnss_log.txt'
+        cases = [
+            ("GPS", [Decimal('1796313069'), Decimal('1796313070')],
+             [[Decimal('33.7719654059'), Decimal('-84.3957377505'), Decimal('257.0')],
+              [Decimal('33.7719505280'), Decimal('-84.3957393430'), Decimal('-12.25')]]),
+            ("FLP", [Decimal('1796313068.336'), Decimal('1796313069.334')],
+             [[Decimal('33.7719658000'), Decimal('-84.3956554000'), Decimal('273.549560546875')],
+              [Decimal('33.7719589000'), Decimal('-84.3956588000'), Decimal('273.5511779785156')]])]
+        for provider, timestamps, lat_lon_alt in cases:
+            for path_arg in [txt_path, str(txt_path)]:
+                with self.subTest(provider=provider, path_type=type(path_arg).__name__):
+                    gnss = GNSSData.from_gnsslogger_txt(path_arg, 'phone_gnss', provider)
+
+                    self.assertEqual(gnss.frame_id, 'phone_gnss')
+                    self.assertIs(gnss.altitude_reference, GNSSData.AltitudeReference.ELLIPSOID)
+                    self.assertEqual(gnss.timestamps.tolist(), timestamps)
+                    self.assertEqual(gnss.lat_lon_alt.shape, (2, 3))
+                    self.assertEqual(gnss.lat_lon_alt.tolist(), lat_lon_alt)
+                    self.assertEqual([str(ts) for ts in gnss.timestamps], [str(ts) for ts in timestamps])
+                    self.assertEqual([str(v) for v in gnss.lat_lon_alt[0]], [str(v) for v in lat_lon_alt[0]])
+                    self.assertIsNone(gnss.fix)
+                    self.assertIsNone(gnss.sat)
+
+    def test_from_gnsslogger_txt_invalid_files_raise(self):
+        """ Test that a missing or old Fix header, absent provider, or missing altitude raises a ValueError naming it. """
+        gps_row = 'Fix,GPS,33.77,-84.39,257.0,0.44,14.0,212.7,1796313069000,2.06,53.0,464807093854298,22.0,0,,,,\n'
+        cases = [
+            ("no_fix_header", gps_row, "GPS", "no '# Fix' header"),
+            ("old_fix_header", '# Fix,Provider,Latitude,Longitude,Altitude,Speed,Accuracy,(UTC)TimeInMs\n'
+             'Fix,gps,33.77,-84.39,257.0,0.44,14.0,1796313069000\n', "gps",
+             r"missing columns \['LatitudeDegrees', 'LongitudeDegrees', 'AltitudeMeters', 'UnixTimeMillis'\]"),
+            ("provider_absent", self.FIX_HEADER + gps_row, "FLP", "No Fix rows with provider 'FLP'.*'GPS'"),
+            ("no_fix_rows", self.FIX_HEADER, "GPS", "No Fix rows with provider 'GPS'"),
+            ("missing_altitude", self.FIX_HEADER + gps_row.replace('257.0', ''), "GPS",
+             "line 2 .*missing AltitudeMeters"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            for name, text, provider, message in cases:
+                with self.subTest(case=name):
+                    txt_path = Path(tmp_dir) / f'{name}.txt'
+                    txt_path.write_text(text)
+                    with self.assertRaisesRegex(ValueError, message):
+                        GNSSData.from_gnsslogger_txt(txt_path, 'phone_gnss', provider)
+
+    def test_from_ros2_bag(self):
+        """
+        Test that SensorGps messages load with GPS UTC times, MSL altitudes, mapped fix types, and satellite counts,
+        skipping a message from before the receiver knew UTC.
+        """
+        rows = [
+            {'time_utc_usec': 0, 'latitude_deg': 1.0, 'longitude_deg': 2.0, 'altitude_msl_m': 3.0, 'fix_type': 1},
+            {'time_utc_usec': 1796327787200000, 'latitude_deg': 33.7756123456789, 'longitude_deg': -84.3962987654321,
+             'altitude_msl_m': 290.25, 'altitude_ellipsoid_m': 259.75, 'fix_type': 3, 'satellites_used': 14},
+            {'time_utc_usec': 1796327787400001, 'latitude_deg': 33.77562, 'longitude_deg': -84.39629,
+             'altitude_msl_m': -12.5, 'fix_type': 4, 'satellites_used': 15},
+            {'time_utc_usec': 1796327787600000, 'latitude_deg': 33.77563, 'longitude_deg': -84.39628,
+             'altitude_msl_m': 291.0, 'fix_type': 2, 'satellites_used': 4},
+            {'time_utc_usec': 1796327787800000, 'latitude_deg': 33.77564, 'longitude_deg': -84.39627,
+             'altitude_msl_m': 291.5, 'fix_type': 1, 'satellites_used': 3},
+            {'time_utc_usec': 1796327788000000, 'latitude_deg': 33.77565, 'longitude_deg': -84.39626,
+             'altitude_msl_m': 292.0, 'fix_type': 0, 'satellites_used': 0},
+        ]
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            bag_path = Path(tmp_dir) / 'gps_bag'
+            self._write_sensor_gps_bag(bag_path, '/drone/gps', rows)
+            for path_arg in [bag_path, str(bag_path)]:
+                with self.subTest(path_type=type(path_arg).__name__):
+                    gnss = GNSSData.from_ros2_bag(path_arg, '/drone/gps', 'drone_gps', self.PX4_MSGS_DIR,
+                                                  GNSSData.AltitudeReference.GEOID_EGM96)
+
+                    self.assertEqual(gnss.frame_id, 'drone_gps')
+                    self.assertIs(gnss.altitude_reference, GNSSData.AltitudeReference.GEOID_EGM96)
+                    self.assertEqual([str(ts) for ts in gnss.timestamps],
+                                     ['1796327787.2', '1796327787.400001', '1796327787.6', '1796327787.8',
+                                      '1796327788'])
+                    self.assertEqual(gnss.lat_lon_alt.tolist(),
+                                     [[Decimal('33.7756123456789'), Decimal('-84.3962987654321'), Decimal('290.25')],
+                                      [Decimal('33.77562'), Decimal('-84.39629'), Decimal('-12.5')],
+                                      [Decimal('33.77563'), Decimal('-84.39628'), Decimal('291')],
+                                      [Decimal('33.77564'), Decimal('-84.39627'), Decimal('291.5')],
+                                      [Decimal('33.77565'), Decimal('-84.39626'), Decimal('292')]])
+                    self.assertEqual([str(v) for v in gnss.lat_lon_alt[0]],
+                                     ['33.7756123456789', '-84.3962987654321', '290.25'])
+                    self.assertEqual(gnss.fix.tolist(),
+                                     [GNSSData.FixType.THREE_D, GNSSData.FixType.DGPS, GNSSData.FixType.TWO_D,
+                                      GNSSData.FixType.NO_FIX, GNSSData.FixType.NO_FIX])
+                    self.assertEqual(gnss.sat.tolist(), [14, 15, 4, 3, 0])
+
+    def test_from_ros2_bag_invalid_bags_raise(self):
+        """ Test that a missing topic, an unsupported fix type, or no message with a UTC time raises a ValueError. """
+        fix = {'time_utc_usec': 1796327787200000, 'latitude_deg': 33.77, 'longitude_deg': -84.39, 'fix_type': 3}
+        cases = [
+            ("missing_topic", '/other/gps', [fix], "Topic '/drone/gps' doesn't exist"),
+            ("rtk_float", '/drone/gps', [fix, dict(fix, time_utc_usec=1796327787400000, fix_type=5)],
+             "fix_type 5 .*not supported"),
+            ("rtk_fixed", '/drone/gps', [dict(fix, fix_type=6)], "fix_type 6 .*not supported"),
+            ("extrapolated", '/drone/gps', [dict(fix, fix_type=8)], "fix_type 8 .*not supported"),
+            ("no_utc", '/drone/gps', [dict(fix, time_utc_usec=0)], "No messages on '/drone/gps' have a UTC time"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            for name, topic, rows, message in cases:
+                with self.subTest(case=name):
+                    bag_path = Path(tmp_dir) / name
+                    self._write_sensor_gps_bag(bag_path, topic, rows)
+                    with self.assertRaisesRegex(ValueError, message):
+                        GNSSData.from_ros2_bag(bag_path, '/drone/gps', 'drone_gps', self.PX4_MSGS_DIR,
+                                               GNSSData.AltitudeReference.GEOID_EGM96)
 
     def test_to_PathData(self):
         """ Test that positions become ENU meters about the given origin, with metadata and identity orientations. """

@@ -7,11 +7,14 @@ import numpy as np
 import os
 from pathlib import Path
 from robotdataprocess.utils.conversion_utils import col_to_dec_arr
+from robotdataprocess.data_types.LoopClosureData.LoopClosureData import LoopClosureData
+from robotdataprocess.data_types.LoopClosureData.LoopClosureDataResult import LoopClosureDataResult
 from robotdataprocess.data_types.OdometryData import OdometryData, CoordinateFrame
 from robotdataprocess.data_types.PathData import PathData
 from scipy.spatial.transform import Rotation as R
 import matplotlib.pyplot as plt
 import tempfile
+from test_utils import pdf_font_types
 import unittest
 import unittest.mock
 
@@ -865,6 +868,281 @@ class TestPathData(unittest.TestCase):
         np.testing.assert_allclose(matplotlib.colors.to_rgb(ax.get_lines()[0].get_color()), (18 / 19, 0.0, 0.0), atol=1e-9)
         plt.close(fig)
 
+    def test_visualize_2D_yaw_rotation(self):
+        """ Test yaw_rotation_deg rotates copies of all paths about their combined bounding-box center. """
+        def make_path(y: float) -> PathData:
+            return PathData("robot", np.array([0.0, 1.0], dtype=object),
+                            np.array([[0.0, y, 0.0], [2.0, y, 0.0]], dtype=object),
+                            np.array([[0, 0, 0, 1], [0, 0, 0, 1]], dtype=object), CoordinateFrame.FLU)
+        path1, path2 = make_path(0.0), make_path(2.0)
+
+        # Box center is (1, 1), so rotating 90 deg maps (0,0)->(2,0), (2,0)->(2,2), (0,2)->(0,0), (2,2)->(0,2)
+        fig, ax = plt.subplots()
+        PathData.visualize_2D([path1, path2], [False, False], ['#FF0000', '#0000FF'], ['A', 'B'], ax=ax,
+                              yaw_rotation_deg=90.0)
+        lines = ax.get_lines()
+        np.testing.assert_allclose(np.asarray(lines[0].get_xdata(), dtype=float), [2.0, 2.0], atol=1e-9)
+        np.testing.assert_allclose(np.asarray(lines[0].get_ydata(), dtype=float), [0.0, 2.0], atol=1e-9)
+        np.testing.assert_allclose(np.asarray(lines[1].get_xdata(), dtype=float), [0.0, 0.0], atol=1e-9)
+        np.testing.assert_allclose(np.asarray(lines[1].get_ydata(), dtype=float), [0.0, 2.0], atol=1e-9)
+        plt.close(fig)
+
+        # The originals are untouched
+        np.testing.assert_allclose(np.asarray(path1.positions, dtype=float), [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]])
+        np.testing.assert_allclose(np.asarray(path2.positions, dtype=float), [[0.0, 2.0, 0.0], [2.0, 2.0, 0.0]])
+
+    def test_visualize_2D_loop_closures(self):
+        """ Test loop closures draw between estimates (not GT), white without results and skip unknown robots. """
+        def make_path(y: float) -> PathData:
+            return PathData("robot", np.array([0.0, 1.0, 2.0], dtype=object),
+                            np.array([[0.0, y, 0.0], [1.0, y, 0.0], [2.0, y, 0.0]], dtype=object),
+                            np.array([[0, 0, 0, 1], [0, 0, 0, 1], [0, 0, 0, 1]], dtype=object), CoordinateFrame.FLU)
+        lc_data = LoopClosureData([Decimal("0.5"), Decimal("0.5")], [Decimal("1.5"), Decimal("1.5")],
+                                  [("A", "B"), ("A", "C")], np.zeros((2, 3)), np.array([[0, 0, 0, 1], [0, 0, 0, 1]]))
+
+        # GT A at y=10 comes first, so it would move the closure if it were used
+        fig, ax = plt.subplots()
+        with unittest.mock.patch('builtins.print') as mock_print:
+            PathData.visualize_2D([make_path(10.0), make_path(0.0), make_path(5.0)], [True, False, False],
+                                  ['#FF0000', '#FF0000', '#0000FF'], ['A', 'A', 'B'], ax=ax,
+                                  loop_closure_data=lc_data, lc_line_width=3.0)
+        mock_print.assert_called_once_with("Warning: LC robot not found in pos_cache!")
+
+        # One closure line and its endpoint markers, then the three trajectories
+        lines = ax.get_lines()
+        self.assertEqual(len(lines), 5)
+        for line in lines[:2]:
+            np.testing.assert_allclose(np.asarray(line.get_xdata(), dtype=float), [0.5, 1.5])
+            np.testing.assert_allclose(np.asarray(line.get_ydata(), dtype=float), [0.0, 5.0])
+        self.assertEqual(matplotlib.colors.to_rgba(lines[0].get_color()), (1.0, 1.0, 1.0, 0.6))
+        self.assertEqual(lines[0].get_linewidth(), 3.0)
+        self.assertEqual(lines[1].get_marker(), 'o')
+        self.assertEqual(lines[1].get_linestyle(), 'None')
+        self.assertEqual(matplotlib.colors.to_rgb(lines[1].get_color()), (0.0, 0.0, 0.0))
+        self.assertEqual(lines[1].get_markersize(), 3)
+        self.assertEqual(len(fig.axes), 1)
+        plt.close(fig)
+
+    def test_visualize_2D_loop_closures_colored_by_error(self):
+        """ Test loop closures with results are colored by translation error, clipped at lc_errors_vmax, with a colorbar. """
+        def make_path(y: float) -> PathData:
+            return PathData("robot", np.array([0.0, 1.0], dtype=object),
+                            np.array([[0.0, y, 0.0], [1.0, y, 0.0]], dtype=object),
+                            np.array([[0, 0, 0, 1], [0, 0, 0, 1]], dtype=object), CoordinateFrame.FLU)
+        lc_data = LoopClosureData([Decimal("0.0")] * 3, [Decimal("1.0")] * 3, [("A", "B")] * 3,
+                                  np.zeros((3, 3)), np.array([[0, 0, 0, 1]] * 3))
+        lc_data.results = LoopClosureDataResult(np.array([0.0, 2.0, 10.0]), np.zeros(3))
+
+        # 0 m is the colormap's first color; 2 m reaches vmax and 10 m is clipped, both its last color
+        fig, ax = plt.subplots()
+        PathData.visualize_2D([make_path(0.0), make_path(1.0)], [False, False], ['#FF0000', '#0000FF'], ['A', 'B'],
+                              ax=ax, loop_closure_data=lc_data, lc_errors_vmax=2.0)
+        lc_lines = ax.get_lines()[0:6:2]
+        expected = [(26 / 255, 150 / 255, 65 / 255), (215 / 255, 25 / 255, 28 / 255), (215 / 255, 25 / 255, 28 / 255)]
+        for line, color in zip(lc_lines, expected):
+            np.testing.assert_allclose(matplotlib.colors.to_rgb(line.get_color()), color, atol=1e-9)
+        self.assertEqual(len(fig.axes), 2)
+        self.assertEqual(fig.axes[1].get_ylabel(), "LC Translation Error (m)")
+        plt.close(fig)
+
+    def test_visualize_2D_google_maps_scale_bar(self):
+        """ Test the scale bar's labels for each length branch, its placement at both locations, and a bad location. """
+        def make_path(width: float) -> PathData:
+            return PathData("robot", np.array([0.0, 1.0, 2.0], dtype=object),
+                            np.array([[0.0, 0.0, 0.0], [width, 0.0, 0.0], [width, width / 4, 0.0]], dtype=object),
+                            np.array([[0, 0, 0, 1], [0, 0, 0, 1], [0, 0, 0, 1]], dtype=object), CoordinateFrame.FLU)
+
+        # Width 400 pads to an x range of 440, so the bar is 110 m (a quarter) and 350 ft (106.68 m)
+        for loc, y_center in [("bottom-right", 0.12), ("top-right", 0.88)]:
+            fig, ax = plt.subplots()
+            PathData.visualize_2D([make_path(400.0)], [False], ['#FF0000'], ['A'], ax=ax, legend=False,
+                                  google_maps_scale_bar=True, google_maps_scale_bar_loc=loc)
+            self.assertEqual([t.get_text() for t in ax.texts], ["110 m", "350 ft"])
+            np.testing.assert_allclose(ax.texts[0].get_position(), (0.9057545462304, y_center + 0.01))
+            np.testing.assert_allclose(ax.texts[1].get_position(), (0.9057545462304, y_center - 0.018))
+            np.testing.assert_allclose(ax.get_lines()[1].get_xdata(), [0.68, 0.93])
+            np.testing.assert_allclose(ax.get_lines()[1].get_ydata(), [y_center, y_center])
+            np.testing.assert_allclose(ax.get_lines()[4].get_xdata(), [0.6875454623039998, 0.93])
+            plt.close(fig)
+
+        # Width 8000 gives a 2200 m bar, labeled to one significant figure, and 1.3 mi
+        fig, ax = plt.subplots()
+        PathData.visualize_2D([make_path(8000.0)], [False], ['#FF0000'], ['A'], ax=ax, google_maps_scale_bar=True)
+        self.assertEqual([t.get_text() for t in ax.texts], ["2 km", "1.3 mi"])
+        plt.close(fig)
+
+        # Width 20 gives an unrounded 5.5 m bar, and feet round up to the 25 ft minimum
+        fig, ax = plt.subplots()
+        PathData.visualize_2D([make_path(20.0)], [False], ['#FF0000'], ['A'], ax=ax, google_maps_scale_bar=True)
+        self.assertEqual([t.get_text() for t in ax.texts], ["5 m", "25 ft"])
+        np.testing.assert_allclose(ax.get_lines()[1].get_xdata(), [0.68, 0.93])
+        plt.close(fig)
+
+        fig, ax = plt.subplots()
+        with self.assertRaises(ValueError):
+            PathData.visualize_2D([make_path(20.0)], [False], ['#FF0000'], ['A'], ax=ax, google_maps_scale_bar=True,
+                                  google_maps_scale_bar_loc="top-left")
+        plt.close(fig)
+
+    def test_visualize_2D_background_image_no_attribution(self):
+        """ Test that a background image is drawn without any credit text, and no attribution option exists. """
+        path = PathData("robot", np.array([0.0, 1.0], dtype=object),
+                        np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 0.0]], dtype=object),
+                        np.array([[0, 0, 0, 1], [0, 0, 0, 1]], dtype=object), CoordinateFrame.FLU)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            img_path = os.path.join(tmp_dir, 'bg.png')
+            plt.imsave(img_path, np.zeros((10, 15, 3), dtype=np.uint8))
+
+            fig, ax = plt.subplots()
+            PathData.visualize_2D([path], [False], ['#FF0000'], ['A'], ax=ax, background_image_path=img_path,
+                                  background_image_x_edge=10.0)
+            self.assertEqual(len(ax.images), 1)
+            self.assertEqual(len(ax.texts), 0)
+            plt.close(fig)
+
+            fig, ax = plt.subplots()
+            with self.assertRaises(TypeError):
+                PathData.visualize_2D([path], [False], ['#FF0000'], ['A'], ax=ax, background_image_path=img_path,
+                                      background_image_x_edge=10.0, background_image_attribution_fontsize=12)
+            plt.close(fig)
+
+    def test_visualize_2D_only_type1_fonts(self):
+        """ Test only_type1_fonts typesets every text with LaTeX through the save, restores rcParams, and needs latex. """
+        path = PathData("robot", np.array([0.0, 1.0], dtype=object),
+                        np.array([[0.0, 0.0, 0.0], [20.0, 5.0, 0.0]], dtype=object),
+                        np.array([[0, 0, 0, 1], [0, 0, 0, 1]], dtype=object), CoordinateFrame.FLU)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            for prior in (False, True):
+                save_path = os.path.join(tmp_dir, f'type1_{prior}.pdf')
+                with self.subTest(prior=prior), matplotlib.rc_context({"text.usetex": prior}):
+                    axs = PathData.visualize_2D([path], [False], ['#FF0000'], ['A'], save_path=save_path,
+                                                google_maps_scale_bar=True, only_type1_fonts=True)
+                    font_types = pdf_font_types(save_path)
+                    self.assertGreater(len(font_types), 0)
+                    self.assertTrue(all(t == "Type1" for t in font_types), f"Non-Type-1 fonts embedded: {font_types}")
+                    self.assertTrue(axs.xaxis.label.get_usetex())
+                    self.assertTrue(all(t.get_usetex() for t in axs.get_legend().get_texts()))
+                    self.assertTrue(all(t.get_usetex() for t in axs.texts))
+                    self.assertEqual(plt.rcParams["text.usetex"], prior)
+
+            # Without latex it fails before saving instead of embedding other fonts
+            save_path = os.path.join(tmp_dir, 'no_latex.pdf')
+            with unittest.mock.patch('shutil.which', return_value=None):
+                with self.assertRaisesRegex(RuntimeError, "LaTeX"):
+                    PathData.visualize_2D([path], [False], ['#FF0000'], ['A'], save_path=save_path,
+                                          only_type1_fonts=True)
+            self.assertFalse(os.path.exists(save_path))
+
+            # The default does not use LaTeX, so keeps matplotlib's fonts
+            axs = PathData.visualize_2D([path], [False], ['#FF0000'], ['A'], save_path=save_path)
+            font_types = pdf_font_types(save_path)
+            self.assertGreater(len(font_types), 0)
+            self.assertFalse(any(t == "Type1" for t in font_types), f"Type 1 fonts embedded by default: {font_types}")
+            self.assertFalse(axs.xaxis.label.get_usetex())
+            self.assertFalse(any(t.get_usetex() for t in axs.get_legend().get_texts()))
+
+    def test_visualize_2D_figsize(self):
+        """ Test figsize sizes the figure visualize_2D creates. """
+        path = PathData("robot", np.array([0.0, 1.0], dtype=object),
+                        np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 0.0]], dtype=object),
+                        np.array([[0, 0, 0, 1], [0, 0, 0, 1]], dtype=object), CoordinateFrame.FLU)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            axs = PathData.visualize_2D([path], [False], ['#FF0000'], ['A'], save_path=os.path.join(tmp_dir, 'a.pdf'),
+                                        figsize=(9.0, 6.0))
+            np.testing.assert_allclose(axs.figure.get_size_inches(), [9.0, 6.0])
+
+    def test_visualize_2D_ylim_crop_fraction(self):
+        """ Test ylim_crop_fraction trims that fraction of the y range off both the top and the bottom. """
+        path = PathData("robot", np.array([0.0, 1.0, 2.0], dtype=object),
+                        np.array([[0.0, 0.0, 0.0], [400.0, 0.0, 0.0], [400.0, 100.0, 0.0]], dtype=object),
+                        np.array([[0, 0, 0, 1], [0, 0, 0, 1], [0, 0, 0, 1]], dtype=object), CoordinateFrame.FLU)
+
+        # The padded x range of 440 expands y to [-290/3, 590/3]; 15% of its 880/3 height is 44
+        fig, ax = plt.subplots()
+        PathData.visualize_2D([path], [False], ['#FF0000'], ['A'], ax=ax, ylim_crop_fraction=0.15)
+        np.testing.assert_allclose(ax.get_ylim(), (-158 / 3, 458 / 3))
+        np.testing.assert_allclose(ax.get_xlim(), (-20.0, 420.0))
+        plt.close(fig)
+
+        fig, ax = plt.subplots()
+        PathData.visualize_2D([path], [False], ['#FF0000'], ['A'], ax=ax)
+        np.testing.assert_allclose(ax.get_ylim(), (-290 / 3, 590 / 3))
+        plt.close(fig)
+
+    def test_visualize_2D_legend_patches_above(self):
+        """ Test legend_patches_above draws one frameless row above the axes: estimates as patches, GT as its line. """
+        def make_path(y: float) -> PathData:
+            return PathData("robot", np.array([0.0, 1.0], dtype=object),
+                            np.array([[0.0, y, 0.0], [1.0, y, 0.0]], dtype=object),
+                            np.array([[0, 0, 0, 1], [0, 0, 0, 1]], dtype=object), CoordinateFrame.FLU)
+
+        fig, ax = plt.subplots()
+        PathData.visualize_2D([make_path(0.0), make_path(1.0)], [True, False], ['#FF0000', '#0000FF'], ['R1', 'R2'],
+                              ax=ax, exact_est_colors=True, legend_patches_above=True)
+        leg = ax.get_legend()
+        self.assertEqual([t.get_text() for t in leg.get_texts()], ["R1 (GT)", "R2 (Est.)"])
+        self.assertEqual([t.get_fontsize() for t in leg.get_texts()], [13, 13])
+        self.assertFalse(leg.get_frame_on())
+
+        # GT keeps its dotted line in its drawn ramp color; the estimate is an edgeless patch in its exact color
+        patches = leg.get_patches()
+        self.assertEqual(len(patches), 1)
+        np.testing.assert_allclose(patches[0].get_facecolor(), (0.0, 0.0, 1.0, 1.0), atol=1e-9)
+        self.assertEqual(patches[0].get_edgecolor()[3], 0.0)
+        gt_lines = leg.get_lines()
+        self.assertEqual(len(gt_lines), 1)
+        np.testing.assert_allclose(matplotlib.colors.to_rgb(gt_lines[0].get_color()), (6 / 19, 0.0, 0.0), atol=1e-9)
+        self.assertEqual(gt_lines[0].get_linestyle(), ':')
+
+        # One row, centered just above the axes
+        fig.canvas.draw()
+        leg_box, ax_box = leg.get_window_extent(), ax.get_window_extent()
+        self.assertEqual(len({round(t.get_window_extent().y0, 6) for t in leg.get_texts()}), 1)
+        self.assertGreaterEqual(leg_box.y0, ax_box.y1)
+        self.assertLess(leg_box.y0 - ax_box.y1, 20.0)
+        self.assertAlmostEqual((leg_box.x0 + leg_box.x1) / 2, (ax_box.x0 + ax_box.x1) / 2, delta=1.0)
+        plt.close(fig)
+
+    def test_visualize_2D_legend_one_entry_per_label(self):
+        """ Test paths sharing a label get one legend entry, the first's, in both legend styles. """
+        def make_path(y: float) -> PathData:
+            return PathData("robot", np.array([0.0, 1.0], dtype=object),
+                            np.array([[0.0, y, 0.0], [1.0, y, 0.0]], dtype=object),
+                            np.array([[0, 0, 0, 1], [0, 0, 0, 1]], dtype=object), CoordinateFrame.FLU)
+
+        for legend_patches_above in (False, True):
+            fig, ax = plt.subplots()
+            PathData.visualize_2D([make_path(0.0), make_path(1.0), make_path(2.0)], [False, False, False],
+                                  ['#FF0000', '#00FF00', '#0000FF'], ['A', 'A', 'B'], ax=ax, label_suffixes=False,
+                                  exact_est_colors=True, legend_patches_above=legend_patches_above)
+            leg = ax.get_legend()
+            self.assertEqual([t.get_text() for t in leg.get_texts()], ["A", "B"])
+            handles = leg.get_patches() if legend_patches_above else leg.get_lines()
+            colors = [h.get_facecolor()[:3] if legend_patches_above else matplotlib.colors.to_rgb(h.get_color())
+                      for h in handles]
+            np.testing.assert_allclose(colors, [(1.0, 0.0, 0.0), (0.0, 0.0, 1.0)], atol=1e-9)
+            plt.close(fig)
+
+    def test_visualize_2D_legend_rows(self):
+        """ Test legend_rows splits the legend_patches_above legend into rows filled in reading order. """
+        def make_path(y: float) -> PathData:
+            return PathData("robot", np.array([0.0, 1.0], dtype=object),
+                            np.array([[0.0, y, 0.0], [1.0, y, 0.0]], dtype=object),
+                            np.array([[0, 0, 0, 1], [0, 0, 0, 1]], dtype=object), CoordinateFrame.FLU)
+
+        fig, ax = plt.subplots()
+        PathData.visualize_2D([make_path(0.0), make_path(1.0), make_path(2.0)], [False, False, False],
+                              ['#FF0000', '#00FF00', '#0000FF'], ['A', 'B', 'C'], ax=ax, label_suffixes=False,
+                              legend_patches_above=True, legend_rows=2)
+        fig.canvas.draw()
+        rows: dict = {}
+        for text in ax.get_legend().get_texts():
+            rows.setdefault(round(text.get_window_extent().y0), []).append(
+                (round(text.get_window_extent().x0), text.get_text()))
+        self.assertEqual([[label for _, label in sorted(rows[y])] for y in sorted(rows, reverse=True)],
+                         [["A", "B"], ["C"]])
+        plt.close(fig)
+
     # =========================================================================
     # ================ visualize_2D_video Tests ================================
     # =========================================================================
@@ -1107,6 +1385,58 @@ class TestPathData(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             PathData.seperate_PathData([path1], path1, mismatched_paired)
+
+    # =========================================================================
+    # ===================== align / compute_alignment =========================
+    # =========================================================================
+
+    def _make_rotated_shifted_pair(self):
+        """ Helper: est and gt paths where gt is est rotated 90 deg about z and shifted by (1, 2, 3).
+        est has one extra pose (t=9.0) with no gt match within max_diff=0.1, placed far off so that
+        including it would change the alignment.
+
+        Returns:
+            (gt, est): the ground truth and estimated paths.
+        """
+        est = PathData('robot', np.array([0.0, 1.0, 2.0, 3.0, 9.0], dtype=object),
+                       np.array([[0.0, 0.0, 0.0],
+                                 [1.0, 0.0, 0.0],
+                                 [1.0, 2.0, 0.0],
+                                 [0.0, 2.0, 1.0],
+                                 [50.0, -40.0, 30.0]], dtype=object),
+                       np.array([[0, 0, 0, 1]] * 5, dtype=object), CoordinateFrame.FLU)
+        gt = PathData('robot', np.array([0.0, 1.0, 2.0, 3.0], dtype=object),
+                      np.array([[1.0, 2.0, 3.0],
+                                [1.0, 3.0, 3.0],
+                                [-1.0, 3.0, 3.0],
+                                [-1.0, 2.0, 4.0]], dtype=object),
+                      np.array([[0, 0, 0.7071067811865476, 0.7071067811865476]] * 4, dtype=object),
+                      CoordinateFrame.FLU)
+        return gt, est
+
+    def test_compute_alignment(self):
+        """ The transform taking est onto gt is recovered from the matched poses only. """
+        gt, est = self._make_rotated_shifted_pair()
+
+        T = PathData.compute_alignment(gt, est, max_diff=0.1)
+
+        np.testing.assert_allclose(T, np.array([[0.0, -1.0, 0.0, 1.0],
+                                                [1.0,  0.0, 0.0, 2.0],
+                                                [0.0,  0.0, 1.0, 3.0],
+                                                [0.0,  0.0, 0.0, 1.0]]), atol=1e-9)
+
+    def test_align(self):
+        """ The aligned est lands on gt at the matched timestamps, and the unmatched est pose is dropped. """
+        gt, est = self._make_rotated_shifted_pair()
+
+        est_align, gt_synced = PathData.align(gt, est, max_diff=0.1)
+
+        np.testing.assert_array_equal(est_align.timestamps.astype(float), np.array([0.0, 1.0, 2.0, 3.0]))
+        np.testing.assert_array_equal(gt_synced.timestamps.astype(float), np.array([0.0, 1.0, 2.0, 3.0]))
+        np.testing.assert_allclose(est_align.positions.astype(float), np.array([[1.0, 2.0, 3.0],
+                                                                                [1.0, 3.0, 3.0],
+                                                                                [-1.0, 3.0, 3.0],
+                                                                                [-1.0, 2.0, 4.0]]), atol=1e-9)
 
     # =========================================================================
     # === Regression: independent per-side seperate_PathData desyncs poses ====

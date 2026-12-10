@@ -16,6 +16,7 @@ from ..utils.PathDataAlignResult import PathDataAlignResult, PoseRelationErrors,
 from ..utils.VideoGenerator import VideoGenerator
 from ..utils import visualization_utils
 import matplotlib.colors as mcolors
+from matplotlib.patches import Patch
 import matplotlib.patheffects as path_effects
 import matplotlib.pyplot as plt
 from matplotlib.ticker import MultipleLocator
@@ -27,6 +28,7 @@ from ..ros.Ros2BagWrapper import Ros2BagWrapper
 from rosbags.rosbag2 import Reader as Reader2
 from rosbags.typesys.store import Typestore
 from scipy.spatial.transform import Rotation as R
+import shutil
 from typeguard import typechecked
 from typing import Dict, Union, Tuple, List, Optional
 import tqdm
@@ -696,7 +698,10 @@ class PathData(SequentialData):
                      loop_closure_data=None, lc_line_width: float = 0.8,
                      title: str | None = None, lc_errors_vmax: float = 50.0,
                      yaw_rotation_deg: float = 0.0, label_suffixes: bool = True,
-                     gt_linestyle: Union[str, Tuple] = "dotted", exact_est_colors: bool = False):
+                     gt_linestyle: Union[str, Tuple] = "dotted", exact_est_colors: bool = False,
+                     only_type1_fonts: bool = False,
+                     figsize: Union[Tuple[float, float], None] = None, ylim_crop_fraction: float = 0.0,
+                     legend_patches_above: bool = False, legend_rows: int = 1):
         """
         Plot all PathData objects on a 2D XY plane.
 
@@ -710,7 +715,7 @@ class PathData(SequentialData):
             no_background: If true, plot with a transparent background.
             line_width: Width of trajectory lines in the plot.
             show_grid: Whether to draw a grid on the plot.
-            legend: If true, include a legend.
+            legend: If true, include a legend, with one entry per distinct label.
             no_border: If true, remove the x & y axes.
             disable_x_label: Remove the x label.
             disable_y_label: Remove the y label.
@@ -742,6 +747,17 @@ class PathData(SequentialData):
                 ``(offset, (on, off, ...))`` dash tuple.
             exact_est_colors: If true, non-GT trajectories are drawn in exactly their colorList
                 color; otherwise at the fixed lightness of their color's palette. GT is unaffected.
+            only_type1_fonts: If true, a saved PDF embeds only Type 1 fonts, as papers require, by
+                typesetting all text with LaTeX in Helvetica through the save. With ``ax``, this
+                covers only the text drawn here.
+            figsize: Size (inches) of the figure created when ax is None.
+            ylim_crop_fraction: Fraction of the y range trimmed off both the top and the bottom.
+            legend_patches_above: If true (and ``legend``), the legend is frameless and centered
+                above the plot, with each estimate's entry a patch in its drawn color and GT's its line.
+            legend_rows: Number of rows of the ``legend_patches_above`` legend, filled in reading order.
+
+        Raises:
+            RuntimeError: If ``only_type1_fonts`` is true but no ``latex`` executable is installed.
         """
 
         # Check lengths of arguments
@@ -771,209 +787,234 @@ class PathData(SequentialData):
         # Convert hex colors to a palette with varying lightness
         paletteList = visualization_utils.build_color_palette(colorList)
 
-        # Create the figure or use the provided axes
-        created_fig = False
-        if ax is None:
-            fig, axs = plt.subplots(1, 1)
-            created_fig = True
-        else:
-            axs = ax
-            fig = axs.figure
-        if no_background:
-            fig.patch.set_facecolor('white')
-            axs.set_facecolor('none')
-        else:
-            fig.patch.set_facecolor('white')
-            axs.set_facecolor("#F0F0F0")
+        # LaTeX typesetting makes PDFs embed only Type 1 fonts (matplotlib embeds Type 3 by default)
+        rc_overrides: Dict[str, Union[bool, str]] = {}
+        if only_type1_fonts:
+            if shutil.which("latex") is None:
+                raise RuntimeError("only_type1_fonts typesets text with LaTeX to embed only Type 1 fonts, but no "
+                                   "'latex' executable was found; install a TeX distribution (see the installation docs).")
+            rc_overrides = {"text.usetex": True, "font.family": "sans-serif",
+                            "text.latex.preamble": r"\usepackage{helvet}\renewcommand{\familydefault}{\sfdefault}"}
 
-        # Draw background image
-        if background_image_path is not None:
-            visualization_utils.draw_background_image(axs, background_image_path, background_image_x_edge,
-                                                        background_image_extent_offsets)
-
-        # Calculate trajectory bounds
-        xy_list = [dec_arr_to_float_arr(path.positions[:, :2]) for path in dataList]
-        (x_min, x_max), (y_min, y_max) = visualization_utils.compute_bounds_and_aspect(xy_list)
-
-        # Plot loop closures (drawn before trajectories so they appear underneath)
-        if loop_closure_data is not None:
-            name_to_est: dict = {}
-            for _path, _is_gt, _name in zip(dataList, isGTList, nameList):
-                if not _is_gt and _name not in name_to_est:
-                    name_to_est[_name] = _path
-
-            pos_cache: dict = {}
-            for _name, _path in name_to_est.items():
-                _ts = dec_arr_to_float_arr(_path.timestamps).astype(float)
-                _x = dec_arr_to_float_arr(_path.positions[:, 0]).astype(float)
-                _y = dec_arr_to_float_arr(_path.positions[:, 1]).astype(float)
-                pos_cache[_name] = (_ts, _x, _y)
-
-            if loop_closure_data.results is not None:
-                trans_errs = np.asarray(loop_closure_data.results.translation_errors, dtype=float)
-                lc_norm = mcolors.Normalize(vmin=0, vmax=lc_errors_vmax, clip=True)
-                lc_cmap = mcolors.LinearSegmentedColormap.from_list(
-                    "lc_cmap", ["#1a9641", "#a6611a", "#d7191c"])
-
-            for _i in range(loop_closure_data.num_loop_closures):
-                _name_a, _name_b = loop_closure_data.names[_i]
-                if _name_a not in pos_cache or _name_b not in pos_cache:
-                    print("Warning: LC robot not found in pos_cache!")
-                    continue
-                _ts_a = float(loop_closure_data.timestamps_a[_i])
-                _ts_b = float(loop_closure_data.timestamps_b[_i])
-                _ts_arr_a, _x_a, _y_a = pos_cache[_name_a]
-                _ts_arr_b, _x_b, _y_b = pos_cache[_name_b]
-                _xa = float(np.interp(_ts_a, _ts_arr_a, _x_a))
-                _ya = float(np.interp(_ts_a, _ts_arr_a, _y_a))
-                _xb = float(np.interp(_ts_b, _ts_arr_b, _x_b))
-                _yb = float(np.interp(_ts_b, _ts_arr_b, _y_b))
-                _color = lc_cmap(lc_norm(trans_errs[_i])) if loop_closure_data.results is not None else (1.0, 1.0, 1.0, 0.6)
-                axs.plot([_xa, _xb], [_ya, _yb], color=_color, linewidth=lc_line_width, zorder=3)
-                axs.plot([_xa, _xb], [_ya, _yb], 'o', color='black', markersize=3, zorder=4)
-
-            if loop_closure_data.results is not None:
-                _sm = plt.cm.ScalarMappable(norm=lc_norm, cmap=lc_cmap)
-                _sm.set_array([])
-                fig.colorbar(_sm, ax=axs, label="LC Translation Error (m)", shrink=0.8)
-
-        # Plot the trajectories
-        for i in range(num_data_objs):
-            label = nameList[i] + ((" (GT)" if isGTList[i] else " (Est.)") if label_suffixes else "")
-            linestyle = (gt_linestyle if isGTList[i] else None)
-            if isGTList[i]:
-                color = paletteList[i][gt_color_lightness_range_val]
+        # usetex is read when each text object is created and the preamble at save, so the context covers both
+        with plt.rc_context(rc_overrides):
+            # Create the figure or use the provided axes
+            created_fig = False
+            if ax is None:
+                fig, axs = plt.subplots(1, 1, figsize=figsize)
+                created_fig = True
             else:
-                color = colorList[i] if exact_est_colors else paletteList[i][9]
-            axs.plot(dataList[i].positions[:,0], dataList[i].positions[:,1],
-                     label=label, color=color, linewidth=line_width, linestyle=linestyle, zorder=2)
+                axs = ax
+                fig = axs.figure
+            if no_background:
+                fig.patch.set_facecolor('white')
+                axs.set_facecolor('none')
+            else:
+                fig.patch.set_facecolor('white')
+                axs.set_facecolor("#F0F0F0")
+
+            # Draw background image
+            if background_image_path is not None:
+                visualization_utils.draw_background_image(axs, background_image_path, background_image_x_edge,
+                                                            background_image_extent_offsets)
+
+            # Calculate trajectory bounds
+            xy_list = [dec_arr_to_float_arr(path.positions[:, :2]) for path in dataList]
+            (x_min, x_max), (y_min, y_max) = visualization_utils.compute_bounds_and_aspect(xy_list)
+
+            # Plot loop closures (drawn before trajectories so they appear underneath)
+            if loop_closure_data is not None:
+                name_to_est: dict = {}
+                for _path, _is_gt, _name in zip(dataList, isGTList, nameList):
+                    if not _is_gt and _name not in name_to_est:
+                        name_to_est[_name] = _path
+
+                pos_cache: dict = {}
+                for _name, _path in name_to_est.items():
+                    _ts = dec_arr_to_float_arr(_path.timestamps).astype(float)
+                    _x = dec_arr_to_float_arr(_path.positions[:, 0]).astype(float)
+                    _y = dec_arr_to_float_arr(_path.positions[:, 1]).astype(float)
+                    pos_cache[_name] = (_ts, _x, _y)
+
+                if loop_closure_data.results is not None:
+                    trans_errs = np.asarray(loop_closure_data.results.translation_errors, dtype=float)
+                    lc_norm = mcolors.Normalize(vmin=0, vmax=lc_errors_vmax, clip=True)
+                    lc_cmap = mcolors.LinearSegmentedColormap.from_list(
+                        "lc_cmap", ["#1a9641", "#a6611a", "#d7191c"])
+
+                for _i in range(loop_closure_data.num_loop_closures):
+                    _name_a, _name_b = loop_closure_data.names[_i]
+                    if _name_a not in pos_cache or _name_b not in pos_cache:
+                        print("Warning: LC robot not found in pos_cache!")
+                        continue
+                    _ts_a = float(loop_closure_data.timestamps_a[_i])
+                    _ts_b = float(loop_closure_data.timestamps_b[_i])
+                    _ts_arr_a, _x_a, _y_a = pos_cache[_name_a]
+                    _ts_arr_b, _x_b, _y_b = pos_cache[_name_b]
+                    _xa = float(np.interp(_ts_a, _ts_arr_a, _x_a))
+                    _ya = float(np.interp(_ts_a, _ts_arr_a, _y_a))
+                    _xb = float(np.interp(_ts_b, _ts_arr_b, _x_b))
+                    _yb = float(np.interp(_ts_b, _ts_arr_b, _y_b))
+                    _color = lc_cmap(lc_norm(trans_errs[_i])) if loop_closure_data.results is not None else (1.0, 1.0, 1.0, 0.6)
+                    axs.plot([_xa, _xb], [_ya, _yb], color=_color, linewidth=lc_line_width, zorder=3)
+                    axs.plot([_xa, _xb], [_ya, _yb], 'o', color='black', markersize=3, zorder=4)
+
+                if loop_closure_data.results is not None:
+                    _sm = plt.cm.ScalarMappable(norm=lc_norm, cmap=lc_cmap)
+                    _sm.set_array([])
+                    fig.colorbar(_sm, ax=axs, label="LC Translation Error (m)", shrink=0.8)
+
+            # Plot the trajectories, keeping each label's first line (and whether it's GT) for the legend
+            legend_entries: Dict[str, Tuple[plt.Line2D, bool]] = {}
+            for i in range(num_data_objs):
+                label = nameList[i] + ((" (GT)" if isGTList[i] else " (Est.)") if label_suffixes else "")
+                linestyle = (gt_linestyle if isGTList[i] else None)
+                if isGTList[i]:
+                    color = paletteList[i][gt_color_lightness_range_val]
+                else:
+                    color = colorList[i] if exact_est_colors else paletteList[i][9]
+                line, = axs.plot(dataList[i].positions[:,0], dataList[i].positions[:,1],
+                                 label=label, color=color, linewidth=line_width, linestyle=linestyle, zorder=2)
+                legend_entries.setdefault(label, (line, isGTList[i]))
     
-        # Set the new limits that respect the aspect ratio
-        axs.set_xlim(x_min, x_max)
-        axs.set_ylim(y_min, y_max)
-        axs.set_aspect('equal', adjustable='box')
+            # Set the new limits that respect the aspect ratio, cropping y if requested
+            y_crop = ylim_crop_fraction * (y_max - y_min)
+            axs.set_xlim(x_min, x_max)
+            axs.set_ylim(y_min + y_crop, y_max - y_crop)
+            axs.set_aspect('equal', adjustable='box')
         
-        # Make the tick spacing match
-        yticks = axs.get_yticks()
-        if len(yticks) > 1:
-            y_spacing = yticks[1] - yticks[0]
-            axs.xaxis.set_major_locator(MultipleLocator(y_spacing))
+            # Make the tick spacing match
+            yticks = axs.get_yticks()
+            if len(yticks) > 1:
+                y_spacing = yticks[1] - yticks[0]
+                axs.xaxis.set_major_locator(MultipleLocator(y_spacing))
 
-        # Adjust the spines
-        for spine in axs.spines.values():
-            spine.set_edgecolor('black')
-            spine.set_linewidth(0.75)
+            # Adjust the spines
+            for spine in axs.spines.values():
+                spine.set_edgecolor('black')
+                spine.set_linewidth(0.75)
 
-        # Add Grid if Desired
-        if show_grid:
-            axs.grid(True, color="gray", linestyle="--", linewidth=0.5, alpha=0.7)
-        else:
-            axs.grid(False)
-
-        # Add labels
-        if not disable_x_label:
-            axs.set_xlabel("X (meters)")
-        if not disable_y_label:
-            axs.set_ylabel("Y (meters)")
-
-        # Additional configurable parameters
-        if legend:
-            axs.legend()
-        if no_border:
-            axs.set_axis_off()
-
-        # Helper function to make a Google Maps like Scale Bar
-        def add_google_maps_scale(ax, length_m: float, location: str):
-            # Metric calculations
-            metric_label = f"{int(length_m)} m" if length_m < 1000 else f"{length_m/1000:.1g} km"
-            
-            # American calculations
-            exact_ft = length_m * 3.28084
-            if exact_ft < 5280:
-                rounded_ft = int(exact_ft // 25) * 25
-                if rounded_ft == 0: 
-                    rounded_ft = 25 
-                american_label = f"{rounded_ft} ft"
-                american_width_m = rounded_ft / 3.28084
+            # Add Grid if Desired
+            if show_grid:
+                axs.grid(True, color="gray", linestyle="--", linewidth=0.5, alpha=0.7)
             else:
-                miles = exact_ft / 5280
-                rounded_mi = math.floor(miles * 10) / 10.0
-                if rounded_mi == 0: rounded_mi = 0.1
-                american_label = f"{rounded_mi:.1f} mi"
-                american_width_m = rounded_mi * 1609.34
+                axs.grid(False)
 
-            # 3. Geometry Setup
-            xmin, xmax = ax.get_xlim()
-            range_m = xmax - xmin
+            # Add labels
+            if not disable_x_label:
+                axs.set_xlabel("X (meters)")
+            if not disable_y_label:
+                axs.set_ylabel("Y (meters)")
+
+            # Additional configurable parameters
+            labels: List[str] = list(legend_entries)
+            if legend and legend_patches_above:
+                handles = [line if is_gt else Patch(facecolor=line.get_color(), edgecolor="none")
+                           for line, is_gt in legend_entries.values()]
+
+                # Legends fill column by column, so reorder entries to fill the rows in order instead
+                ncol: int = math.ceil(len(labels) / legend_rows)
+                order: List[int] = [row * ncol + col for col in range(ncol) for row in range(legend_rows)
+                                    if row * ncol + col < len(labels)]
+                axs.legend([handles[i] for i in order], [labels[i] for i in order], loc="lower center",
+                           bbox_to_anchor=(0.5, 1.0), ncol=ncol, frameon=False, fontsize=13)
+            elif legend:
+                axs.legend([line for line, _ in legend_entries.values()], labels)
+            if no_border:
+                axs.set_axis_off()
+
+            # Helper function to make a Google Maps like Scale Bar
+            def add_google_maps_scale(ax, length_m: float, location: str):
+                # Metric calculations
+                metric_label = f"{int(length_m)} m" if length_m < 1000 else f"{length_m/1000:.1g} km"
             
-            tick_h = 0.025
-            if location == "bottom-right":
-                end_x = 0.93
-                y_center = 0.12
-            elif location == "top-right":
-                end_x = 0.93
-                y_center = 0.88
-            else:
-                raise ValueError("location must be 'top-right' or 'bottom-right'")
+                # American calculations
+                exact_ft = length_m * 3.28084
+                if exact_ft < 5280:
+                    rounded_ft = int(exact_ft // 25) * 25
+                    if rounded_ft == 0: 
+                        rounded_ft = 25 
+                    american_label = f"{rounded_ft} ft"
+                    american_width_m = rounded_ft / 3.28084
+                else:
+                    miles = exact_ft / 5280
+                    rounded_mi = math.floor(miles * 10) / 10.0
+                    if rounded_mi == 0: rounded_mi = 0.1
+                    american_label = f"{rounded_mi:.1f} mi"
+                    american_width_m = rounded_mi * 1609.34
+
+                # 3. Geometry Setup
+                xmin, xmax = ax.get_xlim()
+                range_m = xmax - xmin
             
-            # Fractional widths for both bars
-            frac_m = length_m / range_m
-            frac_am = american_width_m / range_m
-
-            # 4. Styling
-            main_color = "#373737"
-            pe_text = [path_effects.withStroke(linewidth=2.5, foreground='white')]
-            pe_line = [path_effects.withStroke(linewidth=5, foreground='white')]
+                tick_h = 0.025
+                if location == "bottom-right":
+                    end_x = 0.93
+                    y_center = 0.12
+                elif location == "top-right":
+                    end_x = 0.93
+                    y_center = 0.88
+                else:
+                    raise ValueError("location must be 'top-right' or 'bottom-right'")
             
-            line_params = {'color': main_color, 'transform': ax.transAxes, 'lw': 3.0, 
-                        'path_effects': pe_line, 'solid_capstyle': 'round', 'zorder': 10}
-            text_params = {'color': main_color, 'transform': ax.transAxes, 'ha': 'right', 
-                        'path_effects': pe_text, 'fontsize': 18, 'weight': 'black', 'zorder': 11}
+                # Fractional widths for both bars
+                frac_m = length_m / range_m
+                frac_am = american_width_m / range_m
 
-            # --- DRAW METRIC (TOP) ---
-            m_start_x = end_x - frac_m
-            am_start_x = end_x - frac_am
-            # Horizontal and L-brackets (upward)
-            ax.plot([m_start_x, end_x], [y_center, y_center], **line_params)
-            ax.plot([m_start_x, m_start_x], [y_center, y_center + tick_h], **line_params)
-            ax.plot([end_x, end_x], [y_center, y_center + tick_h], **line_params)
-            ax.text(am_start_x + 0.9 * (end_x - am_start_x), y_center + 0.01, metric_label, va='bottom', **text_params)
+                # 4. Styling
+                main_color = "#373737"
+                pe_text = [path_effects.withStroke(linewidth=2.5, foreground='white')]
+                pe_line = [path_effects.withStroke(linewidth=5, foreground='white')]
+            
+                line_params = {'color': main_color, 'transform': ax.transAxes, 'lw': 3.0, 
+                            'path_effects': pe_line, 'solid_capstyle': 'round', 'zorder': 10}
+                text_params = {'color': main_color, 'transform': ax.transAxes, 'ha': 'right', 
+                            'path_effects': pe_text, 'fontsize': 18, 'weight': 'black', 'zorder': 11}
 
-            # --- DRAW AMERICAN (BOTTOM) ---
-            # Horizontal and L-brackets (downward)
-            ax.plot([am_start_x, end_x], [y_center, y_center], **line_params)
-            ax.plot([am_start_x, am_start_x], [y_center, y_center - tick_h], **line_params)
-            ax.plot([end_x, end_x], [y_center, y_center - tick_h], **line_params)
-            ax.text(am_start_x + 0.9 * (end_x - am_start_x), y_center - 0.018, american_label, va='top', **text_params)
+                # --- DRAW METRIC (TOP) ---
+                m_start_x = end_x - frac_m
+                am_start_x = end_x - frac_am
+                # Horizontal and L-brackets (upward)
+                ax.plot([m_start_x, end_x], [y_center, y_center], **line_params)
+                ax.plot([m_start_x, m_start_x], [y_center, y_center + tick_h], **line_params)
+                ax.plot([end_x, end_x], [y_center, y_center + tick_h], **line_params)
+                ax.text(am_start_x + 0.9 * (end_x - am_start_x), y_center + 0.01, metric_label, va='bottom', **text_params)
 
-            # Re-draw grey lines on top to clean up the white stroke overlaps
-            clean_params = {'color': main_color, 'transform': ax.transAxes, 'lw': 2.5, 'zorder': 12}
-            ax.plot([m_start_x, end_x], [y_center, y_center], **clean_params)
-            ax.plot([m_start_x, m_start_x], [y_center, y_center + tick_h], **clean_params)
-            ax.plot([end_x, end_x], [y_center, y_center + tick_h], **clean_params)
-            ax.plot([am_start_x, end_x], [y_center, y_center], **clean_params)
-            ax.plot([am_start_x, am_start_x], [y_center, y_center - tick_h], **clean_params)
-            ax.plot([end_x, end_x], [y_center, y_center - tick_h], **clean_params)
+                # --- DRAW AMERICAN (BOTTOM) ---
+                # Horizontal and L-brackets (downward)
+                ax.plot([am_start_x, end_x], [y_center, y_center], **line_params)
+                ax.plot([am_start_x, am_start_x], [y_center, y_center - tick_h], **line_params)
+                ax.plot([end_x, end_x], [y_center, y_center - tick_h], **line_params)
+                ax.text(am_start_x + 0.9 * (end_x - am_start_x), y_center - 0.018, american_label, va='top', **text_params)
 
-        # Draw a google maps scale bar
-        if google_maps_scale_bar:
-            range_m = x_max - x_min
-            target_length = range_m * 0.25
-            if target_length < 10: suggested_length = target_length
-            else: suggested_length = int(round(target_length / 10.0)) * 10
-            add_google_maps_scale(axs, suggested_length, google_maps_scale_bar_loc)
+                # Re-draw grey lines on top to clean up the white stroke overlaps
+                clean_params = {'color': main_color, 'transform': ax.transAxes, 'lw': 2.5, 'zorder': 12}
+                ax.plot([m_start_x, end_x], [y_center, y_center], **clean_params)
+                ax.plot([m_start_x, m_start_x], [y_center, y_center + tick_h], **clean_params)
+                ax.plot([end_x, end_x], [y_center, y_center + tick_h], **clean_params)
+                ax.plot([am_start_x, end_x], [y_center, y_center], **clean_params)
+                ax.plot([am_start_x, am_start_x], [y_center, y_center - tick_h], **clean_params)
+                ax.plot([end_x, end_x], [y_center, y_center - tick_h], **clean_params)
 
-        if title is not None:
-            axs.set_title(title)
+            # Draw a google maps scale bar
+            if google_maps_scale_bar:
+                range_m = x_max - x_min
+                target_length = range_m * 0.25
+                if target_length < 10: suggested_length = target_length
+                else: suggested_length = int(round(target_length / 10.0)) * 10
+                add_google_maps_scale(axs, suggested_length, google_maps_scale_bar_loc)
 
-        # Save/Plot the results
-        if created_fig:
-            if save_path is not None:
-                pad = 0.05 if title is not None else 0
-                fig.savefig(save_path, format="pdf", bbox_inches="tight", pad_inches=pad)
-            else:
-                plt.show()
-            plt.close(fig)
+            if title is not None:
+                axs.set_title(title)
+
+            # Save/Plot the results
+            if created_fig:
+                if save_path is not None:
+                    pad = 0.05 if title is not None else 0
+                    fig.savefig(save_path, format="pdf", bbox_inches="tight", pad_inches=pad)
+                else:
+                    plt.show()
+                plt.close(fig)
 
         return axs
 
@@ -1521,16 +1562,7 @@ class PathData(SequentialData):
             number of rows.
         """
 
-        # Convert from PathData object to PoseTrajectory3D (evo)
-        gt_traj: PoseTrajectory3D = gt_path.to_evo()
-        est_traj: PoseTrajectory3D = est_path.to_evo()
-
-        # Match timestamps
-        gt_traj, est_traj = sync.associate_trajectories(gt_traj, est_traj, max_diff)
-
-        # Generate a new est_traj that is aligned with the gt_traj
-        est_traj_align: PoseTrajectory3D = copy.deepcopy(est_traj)
-        est_traj_align.align(gt_traj, correct_scale=False, correct_only_scale=False) 
+        gt_traj, est_traj_align, _ = PathData._sync_and_align_evo(gt_path, est_path, max_diff)
 
         # Convert the aligned trajectory data back to PathData objects. Duplicate
         # timestamps are kept as-is (prune_duplicates=False) so that est_path_align
@@ -1539,6 +1571,48 @@ class PathData(SequentialData):
         est_path_align = PathData.from_evo(est_traj_align, est_path.frame_id, est_path.frame, prune_duplicates=False)
         gt_path_synced = PathData.from_evo(gt_traj, gt_path.frame_id, gt_path.frame, prune_duplicates=False)
         return est_path_align, gt_path_synced
+
+    @staticmethod
+    def compute_alignment(gt_path: PathData, est_path: PathData, max_diff: float) -> np.ndarray:
+        """
+        Computes the rigid transform (rotation + translation, no scale) that ``align`` applies to est_path, fit on
+        the poses time-synced against gt_path, so it can be applied with ``apply_transformation_left_side`` to
+        est_path or to any other trajectory in est_path's frame.
+
+        Args:
+            gt_path: Ground truth trajectory.
+            est_path: Estimated trajectory to align onto gt_path.
+            max_diff: Maximum absolute time difference allowed between associated timestamps.
+
+        Returns:
+            np.ndarray: 4x4 pose of est_path's frame in gt_path's frame.
+        """
+        _, _, T = PathData._sync_and_align_evo(gt_path, est_path, max_diff)
+        return T
+
+    @staticmethod
+    def _sync_and_align_evo(gt_path: PathData, est_path: PathData,
+                            max_diff: float) -> Tuple[PoseTrajectory3D, PoseTrajectory3D, np.ndarray]:
+        """
+        Time-syncs gt_path and est_path (via evo's associate_trajectories) and rigidly aligns the synced est
+        trajectory onto the synced gt trajectory, as evo trajectories.
+
+        Args:
+            gt_path: Ground truth trajectory.
+            est_path: Estimated trajectory to align onto gt_path.
+            max_diff: Maximum absolute time difference allowed between associated timestamps.
+
+        Returns:
+            Tuple[PoseTrajectory3D, PoseTrajectory3D, np.ndarray]: ``(gt_traj_synced, est_traj_align, T)``, where
+            T is the 4x4 transform that was applied to the synced est trajectory.
+        """
+        gt_traj, est_traj = sync.associate_trajectories(gt_path.to_evo(), est_path.to_evo(), max_diff)
+        est_traj_align: PoseTrajectory3D = copy.deepcopy(est_traj)
+        r_a, t_a, _ = est_traj_align.align(gt_traj, correct_scale=False, correct_only_scale=False)
+        T = np.eye(4)
+        T[:3, :3] = r_a
+        T[:3, 3] = t_a
+        return gt_traj, est_traj_align, T
 
     @staticmethod
     def calculate_traj_errors(gt_path_synced: PathData, est_path_align: PathData,
