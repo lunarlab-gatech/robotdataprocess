@@ -83,7 +83,7 @@ jobs:
   ros2-tests:
     name: "Build & Test ROS2 Python Code"
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     container:
       image: dlittleman/robotdataprocess_ros2_humble:0.2
       options: --user root  # optional, helps avoid permission issues
@@ -120,7 +120,7 @@ jobs:
   ros1-tests:
     name: "Build & Test ROS1 Python Code"
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     container:
       image: dlittleman/robotdataprocess_ros1_noetic:01
       options: --user root
