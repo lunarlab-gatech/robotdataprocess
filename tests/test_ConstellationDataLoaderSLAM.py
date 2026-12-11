@@ -84,14 +84,14 @@ class _ConstellationFixture(unittest.TestCase):
         """Side effect for ImageDataOnDisk.from_ros2_bag: the RGB or depth stream, by topic."""
         img: MagicMock = MagicMock()
         img.images = ['img0', 'img1']
-        if topic.endswith('/rgb'):
+        if 'depth' not in topic:
             img.timestamps, img.encoding = self.RGB_TIMES, self.rgb_encoding
         else:
             img.timestamps, img.encoding = self.DEPTH_TIMES, self.depth_encoding
         self.images[topic] = img
         return img
 
-    def _new_bag_odom(self, bag: Path, topic: str, frame: CoordinateFrame) -> MagicMock:
+    def _new_bag_odom(self, bag: Path, topic: str, frame: CoordinateFrame, correct_clock: bool = False) -> MagicMock:
         """Side effect for OdometryData.from_ros2_bag: the k-th trajectory has timestamps (10k + 0.5, 10k + 0.75)."""
         base: int = 10 * (len(self.odoms) + 1)
         odom: MagicMock = MagicMock()
@@ -302,7 +302,7 @@ class TestConstellationSensorStreams(_ConstellationFixture):
         rgb, depth, lidar, odom = ConstellationDataLoaderSLAM.load_sensor_streams("/tt", "Go2", False, False)
         bag: Path = Path('/tt/data/Go2')
         self.assertEqual(self.img_cls.from_ros2_bag.mock_calls, [call(bag, '/Go2/rgb'), call(bag, '/Go2/depth')])
-        self.odom_cls.from_ros2_bag.assert_called_once_with(bag, '/Go2/odom', CoordinateFrame.FLU)
+        self.odom_cls.from_ros2_bag.assert_called_once_with(bag, '/Go2/odom', CoordinateFrame.FLU, correct_clock=False)
         self.assertIs(rgb, self.images['/Go2/rgb'])
         self.assertIs(depth, self.images['/Go2/depth'])
         self.assertIsNone(lidar)
@@ -320,7 +320,8 @@ class TestConstellationSensorStreams(_ConstellationFixture):
         bag: Path = Path('/tt/data/Thunderstrike')
         self.assertEqual(self.img_cls.from_ros2_bag.mock_calls,
                          [call(bag, '/Thunderstrike/rgb'), call(bag, '/Thunderstrike/depth')])
-        self.odom_cls.from_ros2_bag.assert_called_once_with(bag, '/Thunderstrike/odom', CoordinateFrame.FLU)
+        self.odom_cls.from_ros2_bag.assert_called_once_with(bag, '/Thunderstrike/odom', CoordinateFrame.FLU,
+                                                            correct_clock=False)
         for stream in (rgb, depth, odom):
             self._assert_cropped(stream, '200.25', '210.25')
 
@@ -370,7 +371,7 @@ class TestConstellationSensorStreams(_ConstellationFixture):
     def test_go2_v1_1_still_reads_bag_odometry(self) -> None:
         _, _, _, odom = ConstellationDataLoaderSLAM.load_sensor_streams("/tt/V1.1", "Go2", False, False)
         self.odom_cls.from_ros2_bag.assert_called_once_with(Path('/tt/V1.1/data/Go2'), '/Go2/odom',
-                                                            CoordinateFrame.FLU)
+                                                            CoordinateFrame.FLU, correct_clock=False)
         self.odom_cls.from_tum.assert_not_called()
         self.assertIs(odom, self.odoms[0])
 
@@ -470,7 +471,8 @@ class TestConstellationV1_3(_ConstellationFixture):
         rgb, depth, _, odom = ConstellationDataLoaderSLAM.load_sensor_streams(str(self.dataset), "Thunderstrike",
                                                                               False, False)
         self.odom_cls.from_ros2_bag.assert_called_once_with(self.dataset / 'data' / 'Thunderstrike',
-                                                            '/Thunderstrike/odom', CoordinateFrame.FLU)
+                                                            '/Thunderstrike/odom', CoordinateFrame.FLU,
+                                                            correct_clock=False)
 
         # 15 s after takeoff, once the odometry's gravity has settled, to landing
         for stream in (rgb, depth, odom):
@@ -596,6 +598,67 @@ class TestConstellationLoadData(_ConstellationFixture):
 
 
 @unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
+class TestConstellationV1_4(_ConstellationFixture):
+    """V1.4 on: bags recorded by constellation-nexus, with each robot's own topic names, the Go2 body's odometry moved
+    onto the Orin's clock, cuVSLAM's levelled drone odometry, no cropping, and VICON ground truth (not yet read)."""
+
+    dataset: str = '/d/V1.4'
+
+    def test_go2_streams_from_its_own_topics_with_its_body_clock_corrected(self) -> None:
+        rgb, depth, _, odom = ConstellationDataLoaderSLAM.load_sensor_streams(self.dataset, "Go2", False, False)
+        bag: Path = Path('/d/V1.4/data/Go2')
+        self.assertEqual([call(bag, '/Go2/rgb'), call(bag, '/Go2/depth')], self.img_cls.from_ros2_bag.mock_calls)
+        self.odom_cls.from_ros2_bag.assert_called_once_with(bag, '/utlidar/robot_odom', CoordinateFrame.FLU,
+                                                            correct_clock=True)
+        # Uncropped, and no gravity rotation
+        for stream in (rgb, depth, odom):
+            stream.crop_data.assert_not_called()
+        odom.apply_transformation_left_side.assert_not_called()
+        self.gnss_cls.from_gpx.assert_not_called()
+
+    def test_thunderstrike_streams_from_its_camera_and_cuvslam(self) -> None:
+        rgb, depth, _, odom = ConstellationDataLoaderSLAM.load_sensor_streams(self.dataset, "Thunderstrike", False, False)
+        bag: Path = Path('/d/V1.4/data/Thunderstrike')
+        self.assertEqual([call(bag, '/camera0/color/image_raw'), call(bag, '/camera0/aligned_depth_to_color/image_raw')],
+                         self.img_cls.from_ros2_bag.mock_calls)
+        # cuVSLAM's odometry is stamped by the drone's own (synced) clock, and already levelled
+        self.odom_cls.from_ros2_bag.assert_called_once_with(bag, '/visual_slam/tracking/odometry_level',
+                                                            CoordinateFrame.FLU, correct_clock=False)
+        for stream in (rgb, depth, odom):
+            stream.crop_data.assert_not_called()
+        odom.apply_transformation_left_side.assert_not_called()
+
+    def test_each_robots_camera_info(self) -> None:
+        for robot, topic in [("Go2", '/Go2/camera_info'), ("Thunderstrike", '/camera0/color/camera_info')]:
+            with self.subTest(robot=robot):
+                self._reset()
+                ConstellationDataLoaderSLAM.get_calibration(self.dataset, robot)
+                self.cam_cls.from_ros2_bag.assert_called_once_with(Path(f'/d/V1.4/data/{robot}'), topic)
+
+    def test_ground_truth_is_not_read_yet(self) -> None:
+        with self.assertRaisesRegex(NotImplementedError, r"^Constellation V1\.4 ground truth comes from VICON, which "
+                                                         r"is not read yet; load with skip_ground_truth\.$"):
+            ConstellationDataLoaderSLAM.get_gt_pose(self.dataset, "Go2")
+        self.gnss_cls.from_gpx.assert_not_called()
+
+    def test_loading_without_ground_truth_pairs_images_by_each_robots_rate(self) -> None:
+        data, gt = ConstellationDataLoaderSLAM.load_data(self.dataset, ["Go2", "Thunderstrike"], False, False,
+                                                         skip_ground_truth=True)
+        self.assertEqual({}, gt)
+        # The drone's camera now runs at about 15 Hz, as the Go2's does
+        for robot, tol in [("Go2", 0.05), ("Thunderstrike", 0.033)]:
+            with self.subTest(robot=robot):
+                params = data[robot]._img_data.set_lookup_params.call_args.args[0]
+                self.assertEqual(tol, params.time_tol)
+
+    def test_which_versions_are_recorded_by_constellation_nexus(self) -> None:
+        for name, nexus in [('V1.4', True), ('V1.10', True), ('V2.0', True), ('V1.3', False), ('V1.0', False),
+                            ('V0.9', False), ('tt', False), ('V1', False), ('V1.4b', False)]:
+            with self.subTest(name=name):
+                self.assertEqual(nexus, ConstellationDataLoaderSLAM._recorded_by_nexus(f'/d/{name}'))
+
+
 class TestConstellationGetPath(unittest.TestCase):
     """ConstellationDataLoaderSLAM.get_path: one directory per version."""
 

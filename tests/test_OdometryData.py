@@ -897,5 +897,59 @@ class TestOdometryData(unittest.TestCase):
         self.assertEqual(o1, o)
 
 
+
+class TestOdometryFromBagWithItsOwnClock(unittest.TestCase):
+    """Odometry stamped by another computer's clock, as the Go2's body stamps /utlidar/robot_odom."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.ts = get_typestore(Stores.ROS2_HUMBLE)
+
+    def write_bag(self, name: str, pairs: list) -> Path:
+        """Writes Odometry messages stamped (sec, nanosec) and received at the given nanoseconds."""
+        types = self.ts.types
+        bag_path = self.root / name
+        writer = Ros2BagWrapper._create_writer2(bag_path)
+        writer.open()
+        conn = writer.add_connection('/utlidar/robot_odom', 'nav_msgs/msg/Odometry', typestore=self.ts)
+        for (sec, nanosec), received_ns in pairs:
+            header = types['std_msgs/msg/Header'](stamp=types['builtin_interfaces/msg/Time'](sec=sec, nanosec=nanosec),
+                                                  frame_id='odom')
+            pose = types['geometry_msgs/msg/PoseWithCovariance'](
+                pose=types['geometry_msgs/msg/Pose'](position=types['geometry_msgs/msg/Point'](x=1.0, y=2.0, z=3.0),
+                                                     orientation=types['geometry_msgs/msg/Quaternion'](x=0.0, y=0.0,
+                                                                                                        z=0.0, w=1.0)),
+                covariance=np.zeros(36))
+            twist = types['geometry_msgs/msg/TwistWithCovariance'](
+                twist=types['geometry_msgs/msg/Twist'](linear=types['geometry_msgs/msg/Vector3'](x=0.0, y=0.0, z=0.0),
+                                                       angular=types['geometry_msgs/msg/Vector3'](x=0.0, y=0.0, z=0.0)),
+                covariance=np.zeros(36))
+            msg = types['nav_msgs/msg/Odometry'](header=header, child_frame_id='base_link', pose=pose, twist=twist)
+            writer.write(conn, received_ns, self.ts.serialize_cdr(msg, 'nav_msgs/msg/Odometry'))
+        writer.close()
+        return bag_path
+
+    def test_stamps_are_moved_onto_the_recording_computers_clock(self):
+        # 171.5 s behind, as the Go2's body was on 2026-12-11, and its last nanosecond kept
+        bag = self.write_bag('behind', [((1000, 1), 1171500000001), ((1001, 1), 1172500000001), ((1002, 1), 1173500000001)])
+        corrected = OdometryData.from_ros2_bag(bag, '/utlidar/robot_odom', CoordinateFrame.FLU, correct_clock=True)
+        self.assertEqual([Decimal('1171.500000001'), Decimal('1172.500000001'), Decimal('1173.500000001')],
+                         list(corrected.timestamps))
+        np.testing.assert_array_equal([[1.0, 2.0, 3.0]] * 3, corrected.positions.astype(float))
+        # By default the stamps are the messages' own
+        plain = OdometryData.from_ros2_bag(bag, '/utlidar/robot_odom', CoordinateFrame.FLU)
+        self.assertEqual([Decimal('1000.000000001'), Decimal('1001.000000001'), Decimal('1002.000000001')],
+                         list(plain.timestamps))
+
+    def test_a_clock_that_jumped_is_refused(self):
+        pairs = [((1000 + i, 0), (1171 + i) * 10 ** 9 + 500000000) for i in range(5)]
+        pairs += [((1005 + i, 0), (1178 + i) * 10 ** 9 + 500000000) for i in range(5)]
+        with self.assertRaisesRegex(ValueError, "the clock may have jumped"):
+            OdometryData.from_ros2_bag(self.write_bag('jumped', pairs), '/utlidar/robot_odom', CoordinateFrame.FLU,
+                                       correct_clock=True)
+
+
 if __name__ == "__main__":
     unittest.main()

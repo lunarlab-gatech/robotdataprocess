@@ -1,3 +1,4 @@
+from decimal import Decimal
 import numpy as np
 import os
 from robotdataprocess import NoDataNearTimeException
@@ -399,3 +400,68 @@ class TestVersionStableRotations(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestCorrectClock(unittest.TestCase):
+    """Stamps from a clock running apart from the recording computer's, fitted to when each message was received."""
+
+    @staticmethod
+    def dec(values: list) -> np.ndarray:
+        return np.array([Decimal(v) for v in values], dtype=object)
+
+    def test_a_pure_offset_moves_every_stamp_by_it(self):
+        corrected = math_utils.correct_clock(self.dec(['100.0', '100.5', '101.0']),
+                                             self.dec(['271.5', '272.0', '272.5']), 0.2)
+        self.assertEqual([Decimal('271.5'), Decimal('272.0'), Decimal('272.5')], list(corrected))
+
+    def test_offset_and_drift_are_both_removed(self):
+        # 171.5 s behind at first, falling 0.01 s further behind every second
+        corrected = math_utils.correct_clock(self.dec(['1000.0', '1010.0', '1020.0']),
+                                             self.dec(['1171.5', '1181.6', '1191.7']), 0.2)
+        self.assertEqual([Decimal('1171.5'), Decimal('1181.6'), Decimal('1191.7')], list(corrected))
+
+    def test_delivery_jitter_is_fitted_through_not_copied(self):
+        # Received - stamped is 171.53, 171.47, 171.53, 171.47: the fit is 171.518 s and -0.012 s/s, by hand
+        corrected = math_utils.correct_clock(self.dec(['1000', '1001', '1002', '1003']),
+                                             self.dec(['1171.53', '1172.47', '1173.53', '1174.47']), 0.2)
+        self.assertEqual([Decimal('1171.518'), Decimal('1172.506'), Decimal('1173.494'), Decimal('1174.482')],
+                         list(corrected))
+
+    def test_the_tolerance_is_on_the_99th_percentile_residual(self):
+        # The jitter above leaves residuals of 0.012, 0.036, 0.036 and 0.012 s
+        stamped = self.dec(['1000', '1001', '1002', '1003'])
+        received = self.dec(['1171.53', '1172.47', '1173.53', '1174.47'])
+        self.assertEqual(4, len(math_utils.correct_clock(stamped, received, 0.0361)))
+        with self.assertRaisesRegex(ValueError, r"^The clock fit's 99th-percentile residual is 0\.036 s, more than "
+                                                r"the 0\.0359 s allowed: the clock may have jumped\.$"):
+            math_utils.correct_clock(stamped, received, 0.0359)
+
+    def test_a_clock_that_jumped_mid_recording_is_refused(self):
+        stamped = self.dec([str(1000 + i) for i in range(10)])
+        received = self.dec([str(1171.5 + i) for i in range(5)] + [str(1173.5 + 5 + i) for i in range(5)])
+        with self.assertRaisesRegex(ValueError, r"more than the 0\.2 s allowed: the clock may have jumped\.$"):
+            math_utils.correct_clock(stamped, received, 0.2)
+
+    def test_one_or_two_messages(self):
+        self.assertEqual([Decimal('1171.75')], list(math_utils.correct_clock(self.dec(['1000.25']),
+                                                                            self.dec(['1171.75']), 0.2)))
+        self.assertEqual([Decimal('1171.6'), Decimal('1172.7')],
+                         list(math_utils.correct_clock(self.dec(['1000.0', '1001.0']),
+                                                       self.dec(['1171.6', '1172.7']), 0.2)))
+        self.assertEqual([], list(math_utils.correct_clock(self.dec([]), self.dec([]), 0.2)))
+
+    def test_nanoseconds_survive_on_real_epoch_stamps(self):
+        corrected = math_utils.correct_clock(self.dec(['1797018724.000000001', '1797018725.000000001']),
+                                             self.dec(['1797018895.500000001', '1797018896.500000001']), 0.2)
+        self.assertEqual([Decimal('1797018895.500000001'), Decimal('1797018896.500000001')], list(corrected))
+
+    def test_drift_on_real_epoch_stamps_keeps_nanoseconds(self):
+        # 171.5 s behind and falling 1 ms/s further behind, every 4 ms (as the Go2 body's 250 Hz IMU), at 2026 epochs
+        stamped = self.dec([f'1797018724.{4 * i:03d}000001' for i in range(5)])
+        received = self.dec([f'1797018895.{500 + 4 * i:03d}{4 * i:03d}001' for i in range(5)])
+        self.assertEqual([Decimal(f'1797018895.{500 + 4 * i:03d}{4 * i:03d}001') for i in range(5)],
+                         list(math_utils.correct_clock(stamped, received, 0.2)))
+
+    def test_stamps_and_receive_times_must_pair_up(self):
+        with self.assertRaisesRegex(ValueError, r"^3 stamps but 2 receive times\.$"):
+            math_utils.correct_clock(self.dec(['1', '2', '3']), self.dec(['1', '2']), 0.2)

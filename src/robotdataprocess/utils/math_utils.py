@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from ..data_types.SequentialData.NoDataNearTimeException import NoDataNearTimeException
+from decimal import Decimal
 import functools
 import numpy as np
 from scipy.spatial import ConvexHull
@@ -339,3 +340,36 @@ def xyz_2_pixel(xyz: np.ndarray, K: np.ndarray, axis: int = 0) -> np.ndarray:
 
     pixel = (K @ xyz_columns / xyz_columns[2, :])[:2, :]
     return pixel.T if axis == 0 else pixel
+
+
+def correct_clock(stamped: np.ndarray, received: np.ndarray, tolerance: float) -> np.ndarray:
+    """
+    Moves stamps from a clock running apart from the recording computer's onto that computer's clock: fits
+    ``received - stamped = offset + drift * (stamped - stamped[0])`` by least squares (one message gives the offset
+    alone), taking transport delay as negligible, and applies the fit to each stamp. Times are fitted relative to the
+    first stamp, so Decimal stamps keep their nanoseconds.
+
+    Args:
+        stamped: Each message's stamp from its own clock (Decimal seconds).
+        received: When the recording computer received each message (Decimal seconds).
+        tolerance: Most the fit's 99th-percentile residual may be (s); more means the clock jumped mid-recording.
+    Returns:
+        np.ndarray: The corrected stamps (Decimal seconds, to the nanosecond).
+    Raises:
+        ValueError: If the two arrays differ in length, or the fit's residuals exceed ``tolerance``.
+    """
+    if len(stamped) != len(received):
+        raise ValueError(f"{len(stamped)} stamps but {len(received)} receive times.")
+    if len(stamped) == 0:
+        return np.array([], dtype=object)
+    since_first: np.ndarray = np.array([float(stamp - stamped[0]) for stamp in stamped])
+    behind: np.ndarray = np.array([float(rec - stamp) for rec, stamp in zip(received, stamped)])
+    drift, offset = np.polyfit(since_first, behind, 1) if len(stamped) > 1 else (0.0, behind[0])
+    shifts: np.ndarray = offset + drift * since_first
+    residual: float = float(np.percentile(np.abs(behind - shifts), 99))
+    if residual > tolerance:
+        raise ValueError(f"The clock fit's 99th-percentile residual is {residual:.3g} s, more than the {tolerance:g} s "
+                         "allowed: the clock may have jumped.")
+    nanosecond: Decimal = Decimal('1e-9')
+    return np.array([stamp + Decimal(float(shift)).quantize(nanosecond) for stamp, shift in zip(stamped, shifts)],
+                    dtype=object)

@@ -5,6 +5,7 @@ from .DataParams import DataParams
 from decimal import Decimal
 import numpy as np
 from pathlib import Path
+import re
 from robotdataprocess import CameraData, CoordinateFrame, ImageData, ImageDataOnDisk, OdometryData, PathData, SequentialDataLookupParams
 from robotdataprocess.data_types.GNSSData import GNSSData
 from robotdataprocess.utils.conversion_utils import dec_arr_to_float_arr
@@ -60,6 +61,19 @@ class ConstellationDataLoaderSLAM(DataLoaderSLAM):
 
     # Half of each robot's camera period (seconds): Go2 ~14.6 Hz, Thunderstrike ~5.9 Hz
     IMG_TIME_TOL: dict[str, float] = {"Go2": 0.05, "Thunderstrike": 0.1}
+
+    # From this version on, bags are recorded by constellation-nexus, with each robot's own topic names
+    NEXUS_FIRST_VERSION: tuple[int, int] = (1, 4)
+    # Each robot's own topics in those bags, by stream; the drone's odometry is cuVSLAM's, levelled by odom_correction
+    NEXUS_TOPICS: dict[str, dict[str, str]] = {
+        "Go2": {"rgb": "/Go2/rgb", "depth": "/Go2/depth", "camera_info": "/Go2/camera_info",
+                "odom": "/utlidar/robot_odom"},
+        "Thunderstrike": {"rgb": "/camera0/color/image_raw", "depth": "/camera0/aligned_depth_to_color/image_raw",
+                          "camera_info": "/camera0/color/camera_info", "odom": "/visual_slam/tracking/odometry_level"}}
+    # Robots whose odometry is stamped by a clock of their own (the Go2's body), moved onto the recording computer's
+    NEXUS_CLOCK_CORRECTED: tuple[str, ...] = ("Go2",)
+    # Half of each robot's camera period in those bags (seconds): both cameras ~15 Hz
+    NEXUS_IMG_TIME_TOL: dict[str, float] = {"Go2": 0.05, "Thunderstrike": 0.033}
 
     # Pose of the IMU in the camera optical frame: Go2 Kalibr (2026-11-10), Thunderstrike inverted D435i factory TF
     T_OPT_TO_IMU: dict[str, np.ndarray] = {
@@ -149,7 +163,9 @@ class ConstellationDataLoaderSLAM(DataLoaderSLAM):
 
             # Convert RGB to the encoding the mapper expects, then set both lookup tolerances (depth is aligned to RGB)
             if rgb is not None:
-                img_time_tol: float = ConstellationDataLoaderSLAM.IMG_TIME_TOL[robot]
+                img_time_tol: float = (ConstellationDataLoaderSLAM.NEXUS_IMG_TIME_TOL
+                                       if ConstellationDataLoaderSLAM._recorded_by_nexus(dataset_path)
+                                       else ConstellationDataLoaderSLAM.IMG_TIME_TOL)[robot]
                 rgb.to_encoding(ImageData.ImageEncoding.BGR8)
                 rgb.set_lookup_params(SequentialDataLookupParams(time_tol=img_time_tol))
                 depth.set_lookup_params(SequentialDataLookupParams(time_tol=img_time_tol))
@@ -189,7 +205,8 @@ class ConstellationDataLoaderSLAM(DataLoaderSLAM):
         """
         ConstellationDataLoaderSLAM._check_robot(robot)
         cam_info: CameraData = CameraData.from_ros2_bag(ConstellationDataLoaderSLAM._bag_path(dataset_path, robot),
-                                                        f'/{robot}/camera_info')
+                                                        ConstellationDataLoaderSLAM._topic(dataset_path, robot,
+                                                                                           'camera_info'))
 
         # Odometry child frame -> optical through the IMU, then optical -> the level ground-truth frame at the antenna
         T_O_to_OPT: np.ndarray = ConstellationDataLoaderSLAM._T_O_to_OPT(robot)
@@ -212,6 +229,9 @@ class ConstellationDataLoaderSLAM(DataLoaderSLAM):
             PathData: The robot's ground-truth trajectory, with its lookup params set.
         """
         ConstellationDataLoaderSLAM._check_robot(robot)
+        if ConstellationDataLoaderSLAM._recorded_by_nexus(dataset_path):
+            raise NotImplementedError(f"Constellation {Path(dataset_path).name} ground truth comes from VICON, which "
+                                      "is not read yet; load with skip_ground_truth.")
         gnss_list, origin = ConstellationDataLoaderSLAM._load_gnss_and_origin(dataset_path, [robot])
         gt_path: PathData = gnss_list[0].to_PathData('enu', origin)
         gt_path.set_lookup_params(
@@ -244,18 +264,24 @@ class ConstellationDataLoaderSLAM(DataLoaderSLAM):
             raise NotImplementedError("Constellation ground truth is GPX positions without orientation, so it cannot "
                                       "replace odometry!")
         bag_path: Path = ConstellationDataLoaderSLAM._bag_path(dataset_path, robot)
-        start, end = ConstellationDataLoaderSLAM._crop_times(dataset_path, robot)
+        # Versions recorded by constellation-nexus are not cropped
+        nexus: bool = ConstellationDataLoaderSLAM._recorded_by_nexus(dataset_path)
+        crop: Optional[tuple[Decimal, Decimal]] = (None if nexus
+                                                   else ConstellationDataLoaderSLAM._crop_times(dataset_path, robot))
 
         # Load RGB and depth (lazy, read from the bag on access)
         rgb: Optional[ImageDataOnDisk] = None
         depth: Optional[ImageDataOnDisk] = None
         if not skip_images:
-            rgb = ImageDataOnDisk.from_ros2_bag(bag_path, f'/{robot}/rgb')
+            rgb = ImageDataOnDisk.from_ros2_bag(bag_path, ConstellationDataLoaderSLAM._topic(dataset_path, robot, 'rgb'))
             assert rgb.encoding == ImageData.ImageEncoding.RGB8
-            rgb.crop_data(start, end)
-            depth = ImageDataOnDisk.from_ros2_bag(bag_path, f'/{robot}/depth')
+            if crop is not None:
+                rgb.crop_data(*crop)
+            depth = ImageDataOnDisk.from_ros2_bag(bag_path,
+                                                  ConstellationDataLoaderSLAM._topic(dataset_path, robot, 'depth'))
             assert depth.encoding == ImageData.ImageEncoding._16UC1
-            depth.crop_data(start, end)
+            if crop is not None:
+                depth.crop_data(*crop)
 
         # Load odometry: offline results moved from the optical to the odometry child frame, or the bag's odometry
         # with its world frame rotated to be z-up where needed
@@ -268,11 +294,14 @@ class ConstellationDataLoaderSLAM(DataLoaderSLAM):
                                              f'{robot}/odom', f'{robot}/{method}', CoordinateFrame.FLU)
                 odom.apply_transformation_right_side(np.linalg.inv(ConstellationDataLoaderSLAM._T_O_to_OPT(robot)))
             else:
-                odom = OdometryData.from_ros2_bag(bag_path, f'/{robot}/odom', CoordinateFrame.FLU)
+                odom = OdometryData.from_ros2_bag(
+                    bag_path, ConstellationDataLoaderSLAM._topic(dataset_path, robot, 'odom'), CoordinateFrame.FLU,
+                    correct_clock=nexus and robot in ConstellationDataLoaderSLAM.NEXUS_CLOCK_CORRECTED)
                 T_GW_to_W: Optional[np.ndarray] = ConstellationDataLoaderSLAM._T_GW_to_W(dataset_path, robot)
                 if T_GW_to_W is not None:
                     odom.apply_transformation_left_side(T_GW_to_W)
-            odom.crop_data(start, end)
+            if crop is not None:
+                odom.crop_data(*crop)
         return rgb, depth, None, odom
 
     @staticmethod
@@ -286,6 +315,20 @@ class ConstellationDataLoaderSLAM(DataLoaderSLAM):
         if robot not in ConstellationDataLoaderSLAM.ROBOTS:
             raise ValueError(f"Unknown Constellation robot {robot!r}; expected one of "
                              f"{ConstellationDataLoaderSLAM.ROBOTS}.")
+
+    @staticmethod
+    def _recorded_by_nexus(dataset_path: str) -> bool:
+        """Whether a dataset version (its folder's name, e.g. "V1.4") is NEXUS_FIRST_VERSION or later."""
+        found: Optional[re.Match] = re.fullmatch(r"V(\d+)\.(\d+)", Path(dataset_path).name)
+        return (found is not None and
+                (int(found.group(1)), int(found.group(2))) >= ConstellationDataLoaderSLAM.NEXUS_FIRST_VERSION)
+
+    @staticmethod
+    def _topic(dataset_path: str, robot: str, stream: str) -> str:
+        """One robot's topic for a stream ("rgb", "depth", "camera_info" or "odom") in the version's bags."""
+        if ConstellationDataLoaderSLAM._recorded_by_nexus(dataset_path):
+            return ConstellationDataLoaderSLAM.NEXUS_TOPICS[robot][stream]
+        return f'/{robot}/{stream}'
 
     @staticmethod
     def _bag_path(dataset_path: str, robot: str) -> Path:
@@ -432,6 +475,9 @@ class ConstellationDataLoaderSLAM(DataLoaderSLAM):
         Returns:
             np.ndarray | None: 4x4 rotation, or None when the odometry world frame is already z-up.
         """
+        # cuVSLAM's odometry in versions recorded by constellation-nexus is levelled already, by odom_correction
+        if ConstellationDataLoaderSLAM._recorded_by_nexus(dataset_path):
+            return None
         up: Optional[np.ndarray] = ConstellationDataLoaderSLAM.ODOM_WORLD_UP_BY_VERSION.get(
             Path(dataset_path).name, {}).get(robot, ConstellationDataLoaderSLAM.ODOM_WORLD_UP[robot])
         if up is None:

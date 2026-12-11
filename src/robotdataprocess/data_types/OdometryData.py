@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from ..utils import math_utils
 from ..utils.conversion_utils import col_to_dec_arr, dec_arr_to_float_arr
 from .Data import CoordinateFrame, ROSMsgLibType
 import decimal
@@ -18,7 +19,7 @@ from rosbags.typesys import Stores, get_typestore
 from rosbags.typesys.store import Typestore
 from scipy.spatial.transform import Rotation as R
 from typeguard import typechecked
-from typing import Union, List, Tuple, Any
+from typing import Any, ClassVar, List, Tuple, Union
 import tqdm
 
 PATH_SLICE_STEP = 40
@@ -36,6 +37,9 @@ class OdometryData(PathData):
         poses: Cached rosbags PoseStamped messages (rebuilt after any mutation).
         poses_rclpy: Cached rclpy/rospy PoseStamped messages (rebuilt after any mutation).
     """
+
+    # Most a clock fit's 99th-percentile residual may be (s) before the clock counts as having jumped mid-bag
+    clock_fit_tolerance: ClassVar[float] = 0.2
 
     # Define odometry-specific data attributes
     child_frame_id: str
@@ -75,15 +79,22 @@ class OdometryData(PathData):
     # =========================================================================
 
     @classmethod
-    def from_ros2_bag(cls, bag_path: Union[Path, str], odom_topic: str, frame: CoordinateFrame):
+    def from_ros2_bag(cls, bag_path: Union[Path, str], odom_topic: str, frame: CoordinateFrame,
+                      correct_clock: bool = False):
         """
         Creates a class structure from a ROS2 bag file with an Odometry topic.
 
         Args:
             bag_path (Path | str): Path to the ROS2 bag file.
             odom_topic (str): Topic of the Odometry messages.
+            frame (CoordinateFrame): The odometry's coordinate frame.
+            correct_clock (bool): Whether the messages were stamped by a clock other than the recording computer's
+                (e.g. the Go2's body); their stamps are then moved onto the recording computer's clock by
+                ``math_utils.correct_clock``, fitted to when the bag received each message.
         Returns:
             OdometryData: Instance of this class.
+        Raises:
+            ValueError: If ``correct_clock`` and the stamps do not fit the recording computer's clock (it jumped).
         """
 
         # Get topic message count and typestore
@@ -93,6 +104,7 @@ class OdometryData(PathData):
         
         # Pre-allocate arrays (memory-mapped or otherwise)
         timestamps_np = np.zeros(num_msgs, dtype=Decimal)
+        received_np = np.zeros(num_msgs, dtype=Decimal)
         positions_np = np.zeros((num_msgs, 3), dtype=Decimal)
         orientations_np = np.zeros((num_msgs, 4), dtype=Decimal)
 
@@ -118,6 +130,7 @@ class OdometryData(PathData):
                 msg = typestore.deserialize_cdr(rawdata, conn.msgtype)
                 
                 timestamps_np[i] = bag_wrapper.extract_timestamp(msg)
+                received_np[i] = Decimal(timestamp) * Decimal('1e-9')
                 pos = msg.pose.pose.position
                 positions_np[i] = np.array([Decimal(pos.x), Decimal(pos.y), Decimal(pos.z)])
                 ori = msg.pose.pose.orientation
@@ -128,6 +141,10 @@ class OdometryData(PathData):
                 # Increment the count
                 i += 1
                 pbar.update(1)
+
+        # Move the stamps onto the recording computer's clock, if another clock made them
+        if correct_clock:
+            timestamps_np = math_utils.correct_clock(timestamps_np, received_np, cls.clock_fit_tolerance)
 
         # Create an OdometryData class
         return cls(frame_id, child_frame_id, timestamps_np, positions_np, orientations_np, frame)
