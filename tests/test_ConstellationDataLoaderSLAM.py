@@ -209,7 +209,8 @@ class TestConstellationCalibration(_ConstellationFixture):
             'load_data': lambda r: self._load([r]),
         }
         for name, fn in calls.items():
-            for robot in ("go2", "Drone1", ""):
+            for robot in ("go2", "Drone1", "", "Jackal", "Go2_Run", "Go2_run0", "Go2Run0", "Go2_Run0_",
+                          "Go2_Run-1", "Go2_Run0x", "Go2_Thunderstrike", "Thunderstrike_Run"):
                 with self.subTest(method=name, robot=robot):
                     self._reset()
                     with self.assertRaisesRegex(ValueError, "Unknown Constellation robot"):
@@ -657,6 +658,126 @@ class TestConstellationV1_4(_ConstellationFixture):
                             ('V0.9', False), ('tt', False), ('V1', False), ('V1.4b', False)]:
             with self.subTest(name=name):
                 self.assertEqual(nexus, ConstellationDataLoaderSLAM._recorded_by_nexus(f'/d/{name}'))
+
+
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
+class TestConstellationRuns(_ConstellationFixture):
+    """Several recordings of one robot in a version, in folders named <Robot>_Run<n>: each loads with its robot's
+    topics, calibration and settings, while what belongs to one recording is looked up by its folder's name."""
+
+    dataset: str = '/d/V1.7'
+
+    def test_go2_run_streams_from_its_folder_with_the_go2s_topics(self) -> None:
+        _, _, _, odom = ConstellationDataLoaderSLAM.load_sensor_streams(self.dataset, "Go2_Run1", False, False)
+        bag: Path = Path('/d/V1.7/data/Go2_Run1')
+        self.assertEqual([call(bag, '/Go2/rgb'), call(bag, '/Go2/depth')], self.img_cls.from_ros2_bag.mock_calls)
+        self.odom_cls.from_ros2_bag.assert_called_once_with(bag, '/utlidar/robot_odom', CoordinateFrame.FLU,
+                                                            correct_clock=True)
+        odom.crop_data.assert_not_called()
+
+    def test_thunderstrike_run_streams_from_its_folder_with_the_drones_topics(self) -> None:
+        ConstellationDataLoaderSLAM.load_sensor_streams(self.dataset, "Thunderstrike_Run0", False, False)
+        bag: Path = Path('/d/V1.7/data/Thunderstrike_Run0')
+        self.assertEqual([call(bag, '/camera0/color/image_raw'), call(bag, '/camera0/aligned_depth_to_color/image_raw')],
+                         self.img_cls.from_ros2_bag.mock_calls)
+        self.odom_cls.from_ros2_bag.assert_called_once_with(bag, '/visual_slam/tracking/odometry_level',
+                                                            CoordinateFrame.FLU, correct_clock=False)
+
+    def test_each_run_has_its_robots_calibration(self) -> None:
+        for run, robot, topic in [("Go2_Run0", "Go2", '/Go2/camera_info'),
+                                  ("Go2_Run12", "Go2", '/Go2/camera_info'),
+                                  ("Thunderstrike_Run1", "Thunderstrike", '/camera0/color/camera_info')]:
+            with self.subTest(run=run):
+                self._reset()
+                calibration: SensorCalibration = ConstellationDataLoaderSLAM.get_calibration(self.dataset, run)
+                self.cam_cls.from_ros2_bag.assert_called_once_with(Path(f'/d/V1.7/data/{run}'), topic)
+                expected: SensorCalibration = ConstellationDataLoaderSLAM.get_calibration(self.dataset, robot)
+                np.testing.assert_array_equal(expected.T_O_to_OPT, calibration.T_O_to_OPT)
+                np.testing.assert_array_equal(expected.T_OPT_to_GTF, calibration.T_OPT_to_GTF)
+
+    def test_go2_run_antenna_and_thunderstrike_run_pitch(self) -> None:
+        go2: SensorCalibration = ConstellationDataLoaderSLAM.get_calibration(self.dataset, "Go2_Run0")
+        np.testing.assert_allclose(go2.T_OPT_to_GTF[:3, 3], [0.0, 0.0254, -0.3556], atol=1e-9)
+        drone: SensorCalibration = ConstellationDataLoaderSLAM.get_calibration(self.dataset, "Thunderstrike_Run0")
+        T_O_to_GTF: np.ndarray = drone.T_O_to_OPT @ drone.T_OPT_to_GTF
+        c, s = 0.9477684100095857, 0.31895930929807
+        np.testing.assert_allclose(T_O_to_GTF[:3, :3], [[c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c]], atol=1e-9)
+        np.testing.assert_allclose(T_O_to_GTF[:3, :3].T @ T_O_to_GTF[:3, 3], [-0.3048, 0.0, -1.0668], atol=1e-9)
+
+    def test_loading_two_runs_of_each_robot(self) -> None:
+        runs: list = ["Go2_Run0", "Go2_Run1", "Thunderstrike_Run0", "Thunderstrike_Run1"]
+        data, gt = ConstellationDataLoaderSLAM.load_data(self.dataset, runs, False, False, skip_ground_truth=True)
+        self.assertEqual({}, gt)
+        self.assertEqual(runs, list(data))
+        for run, tol in zip(runs, [0.05, 0.05, 0.033, 0.033]):
+            with self.subTest(run=run):
+                params = data[run]._img_data.set_lookup_params.call_args.args[0]
+                self.assertEqual(tol, params.time_tol)
+        self.assertEqual([Path(f'/d/V1.7/data/{run}') for run in runs for _ in range(2)],
+                         [c.args[0] for c in self.img_cls.from_ros2_bag.mock_calls])
+
+    def test_older_version_run_reads_the_robots_topics_and_its_own_gpx(self) -> None:
+        rgb, depth, _, odom = ConstellationDataLoaderSLAM.load_sensor_streams('/d/V1.0', "Go2_Run1", False, False)
+        bag: Path = Path('/d/V1.0/data/Go2_Run1')
+        self.assertEqual([call(bag, '/Go2/rgb'), call(bag, '/Go2/depth')], self.img_cls.from_ros2_bag.mock_calls)
+        self.odom_cls.from_ros2_bag.assert_called_once_with(bag, '/Go2/odom', CoordinateFrame.FLU,
+                                                            correct_clock=False)
+        self.gnss_cls.from_gpx.assert_called_once_with(Path('/d/V1.0/data/Go2_Run1.gpx'), 'Go2_Run1',
+                                                       self.gnss_cls.AltitudeReference.GEOID_EGM2008)
+        # Go2 odometry is z-up already
+        odom.apply_transformation_left_side.assert_not_called()
+
+    def test_older_version_thunderstrike_run_is_gravity_aligned_like_thunderstrike(self) -> None:
+        _, _, _, odom = ConstellationDataLoaderSLAM.load_sensor_streams('/d/V1.0', "Thunderstrike_Run0", False, False)
+        np.testing.assert_array_equal(ConstellationDataLoaderSLAM._T_GW_to_W('/d/V1.0', "Thunderstrike"),
+                                      odom.apply_transformation_left_side.call_args.args[0])
+        self.assertEqual([call(Path('/d/V1.0/data/Thunderstrike_Run0'), '/Thunderstrike/rgb'),
+                          call(Path('/d/V1.0/data/Thunderstrike_Run0'), '/Thunderstrike/depth')],
+                         self.img_cls.from_ros2_bag.mock_calls)
+
+    def test_one_recordings_settings_are_looked_up_by_its_folders_name(self) -> None:
+        crops: dict = {"Go2": ("100.6", "101.0"), "Go2_Run1": ("100.7", "103.0")}
+        with patch.dict(ConstellationDataLoaderSLAM.CROP_TIMES, {'V1.0': crops}):
+            for run, start, end in [("Go2_Run1", '100.7', '103.0'), ("Go2", '100.6', '101.0')]:
+                with self.subTest(run=run):
+                    self._reset()
+                    rgb, _, _, _ = ConstellationDataLoaderSLAM.load_sensor_streams('/d/V1.0', run, False, False)
+                    self._assert_cropped(rgb, start, end)
+            # A run without its own entry does not take its robot's
+            self._reset()
+            rgb, _, _, _ = ConstellationDataLoaderSLAM.load_sensor_streams('/d/V1.0', "Go2_Run0", False, False)
+            self.gnss_cls.from_gpx.assert_called_once()
+            self.assertEqual(Path('/d/V1.0/data/Go2_Run0.gpx'), self.gnss_cls.from_gpx.call_args.args[0])
+
+    def test_results_odometry_is_looked_up_by_the_runs_name(self) -> None:
+        with patch.dict(ConstellationDataLoaderSLAM.RESULTS_ODOM_METHOD, {'V1.1': {"Thunderstrike_Run1": 'DepthICP'}}):
+            ConstellationDataLoaderSLAM.load_sensor_streams("/tt/V1.1", "Thunderstrike_Run1", False, False)
+            self.odom_cls.from_tum.assert_called_once_with(
+                Path('/tt/V1.1/results/DepthICP/Thunderstrike_Run1/V1.1.txt'), 'Thunderstrike_Run1/odom',
+                'Thunderstrike_Run1/DepthICP', CoordinateFrame.FLU)
+            self._reset()
+            ConstellationDataLoaderSLAM.load_sensor_streams("/tt/V1.1", "Thunderstrike_Run0", False, False)
+            self.odom_cls.from_tum.assert_not_called()
+
+    def test_pitch_override_is_looked_up_by_the_runs_name(self) -> None:
+        # V1.3 overrides Thunderstrike's pitch to 20 deg; its runs keep the robot's 18.6 deg unless listed themselves
+        def pitch(run: str) -> float:
+            T_O_to_GTF: np.ndarray = ConstellationDataLoaderSLAM._T_O_to_GTF(
+                '/d/V1.3', run, ConstellationDataLoaderSLAM._T_O_to_OPT(run))
+            return float(np.degrees(np.arctan2(T_O_to_GTF[2, 0], T_O_to_GTF[0, 0])))
+        self.assertAlmostEqual(20.0, pitch("Thunderstrike"))
+        self.assertAlmostEqual(18.6, pitch("Thunderstrike_Run0"))
+        with patch.dict(ConstellationDataLoaderSLAM.GTF_PITCH_UP_DEG_BY_VERSION, {'V1.3': {"Thunderstrike_Run0": 7.0}}):
+            self.assertAlmostEqual(7.0, pitch("Thunderstrike_Run0"))
+
+    def test_robot_type(self) -> None:
+        for run, robot in [("Go2", "Go2"), ("Go2_Run0", "Go2"), ("Go2_Run10", "Go2"),
+                           ("Thunderstrike", "Thunderstrike"), ("Thunderstrike_Run3", "Thunderstrike")]:
+            with self.subTest(run=run):
+                self.assertEqual(robot, ConstellationDataLoaderSLAM._robot_type(run))
+        with self.assertRaisesRegex(ValueError, r"^Unknown Constellation robot 'Go2_Run'; expected one of "
+                                                r"\('Go2', 'Thunderstrike'\), or one followed by _Run<n>\.$"):
+            ConstellationDataLoaderSLAM._robot_type("Go2_Run")
 
 
 class TestConstellationGetPath(unittest.TestCase):
