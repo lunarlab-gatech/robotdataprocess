@@ -35,21 +35,34 @@ class DataLoaderSLAM:
             robot_data: {robot_name: DataParams} for each robot.
             gt_pose_data: {robot_name: PathData} for each robot.
         """
+        loader: type[DataLoaderSLAM] = DataLoaderSLAM.loader_for(dataset_name)
+        dataset_path: Path = loader.get_path(dataset_ver, home_dir)
+        return loader.load_data(dataset_path, robot_names, use_lidar, use_gt_odom, skip_images, skip_odom,
+                                 skip_ground_truth, **DataLoaderSLAM.loader_kwargs(dataset_name, dataset_ver))
+
+    @staticmethod
+    def loader_kwargs(dataset_name: str, dataset_ver: str) -> dict:
+        """
+        The dataset-specific keyword arguments a family's loader functions take for one version, as
+        load_dataset passes them; every other caller of a loader's functions passes these too.
+
+        Args:
+            dataset_name: One of "airmuseum", "hercules", "kimera_multi", "constellation".
+            dataset_ver: Dataset version/sequence name.
+        Returns:
+            dict: ``replicate_hercules`` for HERCULES, ``sequence`` for Kimera-Multi, else nothing.
+        """
         # Imported here (rather than at module scope) to avoid a circular import: each dataset
         # module imports DataLoaderSLAM from this module to subclass it.
         from .HerculesDataLoaderSLAM import HerculesDataLoaderSLAM
         from .KimeraMultiDataLoaderSLAM import KimeraMultiDataLoaderSLAM
 
         loader: type[DataLoaderSLAM] = DataLoaderSLAM.loader_for(dataset_name)
-        extra_kwargs: dict = {}
         if loader is HerculesDataLoaderSLAM:
-            extra_kwargs['replicate_hercules'] = dataset_ver != 'SmallTownSequence'
-        elif loader is KimeraMultiDataLoaderSLAM:
-            extra_kwargs['sequence'] = dataset_ver
-
-        dataset_path: Path = loader.get_path(dataset_ver, home_dir)
-        return loader.load_data(dataset_path, robot_names, use_lidar, use_gt_odom, skip_images, skip_odom,
-                                 skip_ground_truth, **extra_kwargs)
+            return {'replicate_hercules': dataset_ver != 'SmallTownSequence'}
+        if loader is KimeraMultiDataLoaderSLAM:
+            return {'sequence': dataset_ver}
+        return {}
 
     @staticmethod
     def loader_for(dataset_name: str) -> type['DataLoaderSLAM']:

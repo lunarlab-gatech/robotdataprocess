@@ -39,6 +39,23 @@ class TestSensorCalibration(unittest.TestCase):
         self.assertIsNone(calibration.T_base_lidar)
         self.assertIsNone(calibration._depth_camera)
 
+    def test_camera_pose_composes_the_extrinsic_onto_odometry(self) -> None:
+        """Right-multiplied, so a rotated odometry pose moves the camera offset with it."""
+        camera = CameraData.from_K_mono('camera', 2, 3, [1, 0, 1, 0, 1, 1, 0, 0, 1], [0] * 4)
+        T_O_to_OPT = np.eye(4)
+        T_O_to_OPT[:3, 3] = [1.0, 0.0, 0.0]
+        odom = np.array([[0.0, -1.0, 0.0, 5.0], [1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]])
+        pose = SensorCalibration(_camera=camera, T_OPT_to_GTF=np.eye(4), T_O_to_OPT=T_O_to_OPT).camera_pose(odom)
+        np.testing.assert_array_equal(pose[:3, 3], [5.0, 1.0, 0.0])
+        np.testing.assert_array_equal(pose[:3, :3], odom[:3, :3])
+
+    def test_camera_pose_is_the_odometry_pose_without_an_extrinsic(self) -> None:
+        """A dataset whose odometry already poses the camera has no extrinsic to apply."""
+        camera = CameraData.from_K_mono('camera', 2, 3, [1, 0, 1, 0, 1, 1, 0, 0, 1], [0] * 4)
+        odom = 3 * np.eye(4)
+        pose = SensorCalibration(_camera=camera, T_OPT_to_GTF=np.eye(4)).camera_pose(odom)
+        np.testing.assert_array_equal(pose, odom)
+
 
 if __name__ == "__main__":
     unittest.main()

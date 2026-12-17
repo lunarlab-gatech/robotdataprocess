@@ -48,3 +48,16 @@ class SensorCalibration:
         if camera == CameraType.DEPTH and self._depth_camera is not None:
             return self._depth_camera
         return self._camera
+
+    def camera_pose(self, odom_pose: np.ndarray) -> np.ndarray:
+        """
+        The camera optical frame's pose given the odometry child frame's.
+
+        Args:
+            odom_pose: 4x4 pose of the odometry child frame.
+        Returns:
+            np.ndarray: odom_pose with T_O_to_OPT post-multiplied, or odom_pose itself when there is no extrinsic.
+        """
+        if self.T_O_to_OPT is None:
+            return odom_pose
+        return odom_pose @ self.T_O_to_OPT

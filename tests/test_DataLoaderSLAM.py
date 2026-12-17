@@ -1,4 +1,5 @@
 from contextlib import ExitStack
+import inspect
 import os
 from pathlib import Path
 from robotdataprocess.data_loading.AirMuseumDataLoaderSLAM import AirMuseumDataLoaderSLAM
@@ -116,6 +117,37 @@ class TestLoadDataset(unittest.TestCase):
             load_mock.assert_not_called()
         for get_path_mock in get_path_mocks:
             get_path_mock.assert_not_called()
+
+
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
+class TestLoaderKwargs(unittest.TestCase):
+    """DataLoaderSLAM.loader_kwargs gives each family's dataset-specific loader arguments, as load_dataset passes them."""
+
+    def test_each_family(self) -> None:
+        cases: list = [("hercules", "V2.4.F", {'replicate_hercules': True}),
+                       ("hercules", "SmallTownSequence", {'replicate_hercules': False}),
+                       ("hercules", "smalltownsequence", {'replicate_hercules': True}),
+                       ("kimera_multi", "campus_tunnels_1207_compressed",
+                        {'sequence': 'campus_tunnels_1207_compressed'}),
+                       ("airmuseum", "seqA", {}), ("constellation", "V1.0", {})]
+        for name, ver, expected in cases:
+            with self.subTest(name=name, ver=ver):
+                self.assertEqual(DataLoaderSLAM.loader_kwargs(name, ver), expected)
+
+    def test_unknown_name_raises(self) -> None:
+        with self.assertRaises(NotImplementedError):
+            DataLoaderSLAM.loader_kwargs("techtower", "V1")
+
+    def test_every_loader_function_takes_them(self) -> None:
+        """A caller can pass loader_kwargs to each of a family's per-robot functions, as the base class promises."""
+        for name, ver in [("hercules", "V2.4.F"), ("kimera_multi", "campus"), ("airmuseum", "seqA"),
+                          ("constellation", "V1.0")]:
+            loader: type = DataLoaderSLAM.loader_for(name)
+            kwargs: dict = DataLoaderSLAM.loader_kwargs(name, ver)
+            with self.subTest(name=name):
+                inspect.signature(loader.get_calibration).bind("/d", "r", **kwargs)
+                inspect.signature(loader.get_gt_pose).bind("/d", "r", **kwargs)
+                inspect.signature(loader.load_sensor_streams).bind("/d", "r", False, False, **kwargs)
 
 
 @unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")

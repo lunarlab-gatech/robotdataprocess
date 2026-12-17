@@ -90,5 +90,24 @@ class TestRosStampConversions(unittest.TestCase):
                         convert(SimpleNamespace(sec=1, nanosec=nanosec))
 
 
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
+class TestSecToStamp(unittest.TestCase):
+    """ sec_to_stamp is ros_stamp_to_sec's inverse: the stamp nearest a float time, nanosec within [0, 1e9). """
+
+    def test_nearest_stamp(self):
+        cases: list = [(12.5, (12, 500_000_000)), (0.0, (0, 0)), (1.9999999999, (2, 0)),
+                       (-0.25, (-1, 750_000_000)), (1700000000.123456789, (1700000000, 123456717))]
+        for t, expected in cases:
+            with self.subTest(t=t):
+                self.assertEqual(time_utils.sec_to_stamp(t), expected)
+
+    def test_round_trips_through_ros_stamp_to_sec(self):
+        """ Truncating instead of rounding would land 1 ns early, which a lookup with no tolerance would miss. """
+        for t in (100.0 + k / 6.0 for k in range(50)):
+            sec, nanosec = time_utils.sec_to_stamp(t)
+            self.assertAlmostEqual(time_utils.ros_stamp_to_sec(SimpleNamespace(sec=sec, nanosec=nanosec)), t,
+                                   delta=0.6e-9)
+
+
 if __name__ == "__main__":
     unittest.main()

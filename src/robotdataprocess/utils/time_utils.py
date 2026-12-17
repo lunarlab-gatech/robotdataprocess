@@ -1,7 +1,8 @@
 from datetime import datetime, timezone
 from decimal import Decimal
+import math
 import re
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 
 NS_PER_SEC: int = 10**9
 
@@ -55,3 +56,19 @@ def ros_stamp_to_sec(stamp: Any) -> float:
         ValueError: If ``nanosec`` is outside [0, 1e9).
     """
     return ros_stamp_to_ns(stamp) / NS_PER_SEC
+
+
+def sec_to_stamp(t: float) -> Tuple[int, int]:
+    """
+    The ROS stamp nearest a float time, ros_stamp_to_sec's inverse.
+
+    Args:
+        t (float): Seconds since the epoch.
+    Returns:
+        Tuple[int, int]: (sec, nanosec), with nanosec in [0, 1e9) and rounded to the nearest nanosecond.
+    """
+    sec: int = math.floor(t)
+    nanosec: int = round((t - sec) * NS_PER_SEC)
+    if nanosec == NS_PER_SEC:
+        return sec + 1, 0
+    return sec, nanosec

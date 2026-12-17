@@ -172,7 +172,7 @@ class HerculesDataLoaderSLAM(DataLoaderSLAM):
 
     @staticmethod
     def load_sensor_streams(dataset_path: str, robot: str, use_lidar: bool, use_gt_odom: bool,
-                            skip_images: bool = False, skip_odom: bool = False
+                            skip_images: bool = False, skip_odom: bool = False, replicate_hercules: bool = False
                             ) -> tuple[Optional[ImageDataOnDisk], Optional[ImageDataOnDisk],
                                        Optional[LiDARData], Optional[OdometryData]]:
         """Raw robotdataprocess sensor streams for one HERCULES robot, cropped to its crop times.
@@ -190,6 +190,7 @@ class HerculesDataLoaderSLAM(DataLoaderSLAM):
             skip_images: Whether to skip loading RGB/depth (or LiDAR) imagery; rgb, depth and
                 lidar are then None.
             skip_odom: Whether to skip loading odometry; odom is then None.
+            replicate_hercules: Unused; taken so every loader function accepts DataLoaderSLAM.loader_kwargs.
 
         Returns:
             (rgb, depth, lidar, odom); with imagery loaded, exactly one of depth and lidar is None.
@@ -296,13 +297,14 @@ class HerculesDataLoaderSLAM(DataLoaderSLAM):
                                  T_O_to_OPT=T_O_to_OPT, T_base_lidar=H_B_to_L_in_FLU.as_matrix())
 
     @staticmethod
-    def get_gt_pose(dataset_path: str, robot: str) -> OdometryData:
+    def get_gt_pose(dataset_path: str, robot: str, replicate_hercules: bool = False) -> OdometryData:
         """
         Ground truth poses for one HERCULES robot, in the FLU frame and cropped.
 
         Args:
             dataset_path: Root directory for one dataset version (e.g. ".../V2.4.F").
             robot: Robot name (e.g. "Husky1").
+            replicate_hercules: Unused; taken so every loader function accepts DataLoaderSLAM.loader_kwargs.
         Returns:
             OdometryData: The robot's cropped ground-truth trajectory, with its lookup params set.
         """

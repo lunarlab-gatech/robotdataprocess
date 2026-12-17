@@ -375,6 +375,17 @@ class TestSingleDataPublisherInitLock(_RosPublisherLockBase):
         self.assertEqual(pub.prev_time, 251.5)
         self.assertEqual(pub.prev_console_update_time, 251.5)
 
+    def test_init_rclpy_wait_for_sub_stops_on_stop_event(self):
+        """A stream nobody subscribes to (a replay's camera_info) stops waiting once the run is told to stop."""
+        fake_rclpy = SimpleNamespace(spin_once=MagicMock(side_effect=lambda *a, **k: (
+            self.stop_event.set() if fake_rclpy.spin_once.call_count == 2 else None)))
+        patcher = patch.dict(ModuleImporter._module_cache, {'rclpy': fake_rclpy})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.node.create_publisher.return_value.get_subscription_count.return_value = 0
+        self._make_pub(_FakeData([1.0]), wait_for_sub=True)
+        self.assertEqual(fake_rclpy.spin_once.call_count, 2)
+
     def test_init_rospy_publisher_timer_and_shared_memory_workers(self):
         """ROS1 init: node name, latched Publisher kwargs, Timer period, workers use shared memory."""
         rospy = self._install_fake_rospy()
@@ -399,6 +410,15 @@ class TestSingleDataPublisherInitLock(_RosPublisherLockBase):
         pub = self._make_pub(_FakeData([1.0]), libtype=ROSMsgLibType.ROSPY, hertz=8.0, wait_for_sub=True)
         self.assertEqual(rospy.sleep.call_args_list, [unittest.mock.call(1.0 / 16.0)] * 3)
         self.assertEqual(pub.start_time, 301.0)
+
+    def test_init_rospy_wait_for_sub_stops_on_stop_event(self):
+        """ROS1 wait_for_sub also stops waiting once the run is told to stop."""
+        rospy = self._install_fake_rospy()
+        rospy.Publisher.return_value.get_num_connections.return_value = 0
+        rospy.is_shutdown.return_value = False
+        rospy.sleep.side_effect = lambda *a: self.stop_event.set()
+        self._make_pub(_FakeData([1.0]), libtype=ROSMsgLibType.ROSPY, wait_for_sub=True)
+        self.assertEqual(rospy.sleep.call_count, 1)
 
     def test_init_rospy_wait_for_sub_stops_on_shutdown(self):
         """ROS1 wait_for_sub also stops waiting once rospy is shut down."""

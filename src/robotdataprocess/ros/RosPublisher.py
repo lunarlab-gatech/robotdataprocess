@@ -60,7 +60,7 @@ class _SingleDataPublisher():
         type: The ROS message type for data that can be published as multiple types.
         hertz: The expected frequency to publish at (used to set the publisher timer frequency).
         stop_event: Allow sub-processes to be stopped by KeyboardInterrupts.
-        wait_for_sub: Whether to wait for a subscriber until we start publishing (used for tests).
+        wait_for_sub: Whether to wait for a subscriber, or for stop_event, before publishing.
         num_workers: Number of worker processes to pre-build messages.
         verbose: Whether to print topic publishing status to the console.
         stats_dict: Dictionary for processes to put publishing statistics for printing.
@@ -166,10 +166,11 @@ class _SingleDataPublisher():
         if wait_for_sub:
             if self.libtype == ROSMsgLibType.ROSPY:
                 rospy = ModuleImporter.get_module('rospy')
-                while self.publisher.get_num_connections() == 0 and not rospy.is_shutdown():
+                while self.publisher.get_num_connections() == 0 and not rospy.is_shutdown() \
+                        and not self.stop_event.is_set():
                     rospy.sleep(1.0 / self.timer_freq)
             elif self.libtype == ROSMsgLibType.RCLPY:
-                while self.publisher.get_subscription_count() == 0:
+                while self.publisher.get_subscription_count() == 0 and not self.stop_event.is_set():
                     rclpy = ModuleImporter.get_module('rclpy')
                     rclpy.spin_once(self.ros2_node_class, timeout_sec=1.0 / self.timer_freq)
 
