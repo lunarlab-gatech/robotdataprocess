@@ -5,6 +5,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from pathlib import Path
 from robotdataprocess import ImageDataOnDisk
+from robotdataprocess.data_loading.DataLoaderSLAM import DataLoaderSLAM
 from robotdataprocess.utils.conversion_utils import dec_arr_to_float_arr
 from scipy.spatial.transform import Rotation as R
 import sys
@@ -35,7 +36,8 @@ def main():
     raw_bag = Path('/media') / user / 'T73' / 'Kimera-Multi_Dataset' / 'data' / dataset_seq / \
               (dataset_number[:2] + '_' + dataset_number[2:] + '_' + robot + '.bag')
 
-    gt = results_ROMAN.load_gt_data_ROMAN(dataset_seq, [robot])[0]
+    gt = DataLoaderSLAM.load_ground_truth(results_ROMAN.DATASET_NAME, dataset_seq, Path('/media') / user / 'T73',
+                                          [robot])[0]
     imgs = ImageDataOnDisk.from_ros1_bag(raw_bag, '/' + robot + '/forward/color/image_raw/compressed')
     gt_ts: np.ndarray = dec_arr_to_float_arr(gt.timestamps)
     positions: np.ndarray = dec_arr_to_float_arr(gt.positions)

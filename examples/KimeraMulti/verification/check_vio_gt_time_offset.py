@@ -2,6 +2,7 @@ import getpass
 import numpy as np
 from pathlib import Path
 from robotdataprocess import CoordinateFrame, OdometryData, PathData
+from robotdataprocess.data_loading.DataLoaderSLAM import DataLoaderSLAM
 from robotdataprocess.utils.conversion_utils import dec_arr_to_float_arr
 from scipy.spatial.transform import Rotation as R, Slerp
 import sys
@@ -71,7 +72,8 @@ def main():
 
     rows = []
     for dataset_seq, robots in seqs_and_robots:
-        gt_by_robot = dict(zip(robots, results_ROMAN.load_gt_data_ROMAN(dataset_seq, list(robots))))
+        gt_by_robot = dict(zip(robots, DataLoaderSLAM.load_ground_truth(results_ROMAN.DATASET_NAME, dataset_seq,
+                                                                        Path('/media') / user / 'T73', list(robots))))
         for robot in robots:
             vio = OdometryData.from_ros1_bag(data_dir / dataset_seq / 'Kimera-VIO-Odom' / (robot + '.bag'),
                                              '/' + robot + '/kimera_vio_ros/odometry', CoordinateFrame.NONE)

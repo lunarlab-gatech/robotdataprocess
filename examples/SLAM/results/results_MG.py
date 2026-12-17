@@ -1,17 +1,16 @@
 import cProfile
-from dataclasses import dataclass
 from enum import Enum
 import getpass
 import importlib.util
 import itertools
 import sys
 from pathlib import Path
-from robotdataprocess import OdometryData
 from types import ModuleType
 from typing import Callable, Dict, List
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 sys.path.insert(0, str(Path(__file__).parent))
+from robotdataprocess.eval.GroundTruthLoader import GroundTruthLoader
 from robotdataprocess.eval.RobotGroup import RobotGroup
 from robotdataprocess.eval.SLAMEvaluator import SLAMEvaluator, FigureOutputLevel
 from robotdataprocess.eval.SLAMMethod import SLAMMethod
@@ -20,13 +19,11 @@ _EXAMPLES_DIR = Path(__file__).parent.parent.parent
 
 def _load_results_ROMAN_module(name: str, path: Path) -> ModuleType:
     """
-    Loads one dataset's results_ROMAN.py under a distinct module name, since all three share the
-    filename. Registers it in ``sys.modules`` so its top-level functions can be pickled by
-    reference (needed for ``multiprocessing.Pool``), not just held live in this process.
+    Loads one dataset's results_ROMAN.py, for its make_viz_config, under a distinct module name since they share
+    the filename.
     """
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -34,29 +31,6 @@ _airmuseum = _load_results_ROMAN_module("airmuseum_results_ROMAN", _EXAMPLES_DIR
 _hercules = _load_results_ROMAN_module("hercules_results_ROMAN", _EXAMPLES_DIR / "Hercules" / "results" / "results_ROMAN.py")
 _kimera_multi = _load_results_ROMAN_module("kimera_multi_results_ROMAN", _EXAMPLES_DIR / "KimeraMulti" / "results" / "results_ROMAN.py")
 _constellation = _load_results_ROMAN_module("constellation_results_ROMAN", _EXAMPLES_DIR / "Constellation" / "results" / "results_ROMAN.py")
-
-_LOAD_GT_DATA_BY_DATASET_NAME: Dict[str, Callable[[str, List[str]], List[OdometryData]]] = {
-    "airmuseum": _airmuseum.load_gt_data_ROMAN,
-    "hercules": _hercules.load_gt_data_ROMAN,
-    "kimera_multi": _kimera_multi.load_gt_data_ROMAN,
-    "constellation": _constellation.load_gt_data_ROMAN,
-}
-
-@dataclass(frozen=True)
-class _LoadGtDataMG:
-    """
-    Picklable ``load_gt_data_fn``, dispatching to the right dataset's loader by dataset_name --
-    a class rather than a closure so ``multiprocessing.Pool.starmap`` in ``run_evaluation`` can
-    pickle it.
-
-    Attributes:
-        dataset_name_by_seq: Maps each dataset_seq being evaluated to its dataset_name.
-    """
-    dataset_name_by_seq: Dict[str, str]
-
-    def __call__(self, dataset_seq: str, robot_names: List[str]) -> List[OdometryData]:
-        dataset_name = self.dataset_name_by_seq[dataset_seq]
-        return _LOAD_GT_DATA_BY_DATASET_NAME[dataset_name](dataset_seq, robot_names)
 
 class GroupingMode(Enum):
     """
@@ -209,7 +183,8 @@ def main():
 
     SLAMEvaluator.run_evaluation(roman_root, output_dir, methods, robot_groups,
                              critical_invocation_params, figures_base_dir,
-                             _LoadGtDataMG(dataset_name_by_seq), failure_extent_fraction=0.10,
+                             GroundTruthLoader(dataset_name_by_seq, Path('/media') / user / 'T73'),
+                             failure_extent_fraction=0.10,
                              figure_output_level=FigureOutputLevel.ESSENTIAL)
 
 if __name__ == "__main__":

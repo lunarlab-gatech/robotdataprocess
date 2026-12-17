@@ -43,7 +43,7 @@ class Go2DataLoaderSLAM(DataLoaderSLAM):
             SensorCalibration: The robot's calibration, with no LiDAR.
         """
         H_O_to_B, H_B_to_O = Go2DataLoaderSLAM.get_extrinsics(calib_path, robot)
-        return SensorCalibration(_camera=camera, T_OPT_to_GTF=H_O_to_B.as_matrix(),
+        return SensorCalibration(_camera=camera, T_OPT_to_FLU=H_O_to_B.as_matrix(),
                                  T_O_to_OPT=H_B_to_O.as_matrix())
 
     @staticmethod

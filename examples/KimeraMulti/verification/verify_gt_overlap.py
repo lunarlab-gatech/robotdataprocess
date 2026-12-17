@@ -1,3 +1,4 @@
+import getpass
 import matplotlib
 matplotlib.use('TkAgg')
 import matplotlib.pyplot as plt
@@ -9,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "results"))
 import results_ROMAN
 
 from robotdataprocess import PathData
+from robotdataprocess.data_loading.DataLoaderSLAM import DataLoaderSLAM
 
 plt.rcParams['figure.figsize'] = (28, 20)  # visualize_2D creates its figure at this default size
 
@@ -25,9 +27,11 @@ def main():
         (results_ROMAN.OUTDOOR_SEQ, results_ROMAN.OUTDOOR_ROBOTS),
     ]
     viz_config = results_ROMAN.make_viz_config()
+    data_dir = Path('/media') / getpass.getuser() / 'T73'
 
     for dataset_seq, robots in seqs_and_robots:
-        gt_by_robot = dict(zip(robots, results_ROMAN.load_gt_data_ROMAN(dataset_seq, robots)))
+        gt_by_robot = dict(zip(robots, DataLoaderSLAM.load_ground_truth(results_ROMAN.DATASET_NAME, dataset_seq,
+                                                                        data_dir, list(robots))))
 
         for robot_a, robot_b in itertools.combinations(robots, 2):
             print(f"Showing {dataset_seq}: {robot_a} vs {robot_b}...")

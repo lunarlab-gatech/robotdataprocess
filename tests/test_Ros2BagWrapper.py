@@ -198,7 +198,6 @@ class TestRos2BagWrapper(unittest.TestCase):
             "/hercules_node/Drone2/front_center_Scene/image": 0.0001,
             "/hercules_node/Drone2/front_center_DepthPlanar/image": 0.54,
         }
-        include_unmentioned_topics = False
 
         # If bag exists from previous test, delete it
         if os.path.isdir(path_hercules_bag_down):
@@ -208,7 +207,7 @@ class TestRos2BagWrapper(unittest.TestCase):
 
         # Create the bag wrapper and run the downsample operation
         bag_wrapper = Ros2BagWrapper(self.path_hercules_bag, self.path_external_msgs_ros2)
-        bag_wrapper.downsample(path_hercules_bag_down, topic_downsample_ratios, include_unmentioned_topics)
+        bag_wrapper.downsample(path_hercules_bag_down, topic_downsample_ratios)
 
         # Get topic occurances for each bag
         topic_counts_orig = TestRos2BagWrapper.count_msgs_in_ros2_bag(self.path_hercules_bag)

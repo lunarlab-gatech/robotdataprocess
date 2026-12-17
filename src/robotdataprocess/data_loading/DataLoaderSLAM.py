@@ -4,7 +4,7 @@ from .DataParams import DataParams
 from pathlib import Path
 from robotdataprocess import ImageDataOnDisk, LiDARData, OdometryData, PathData
 from .SensorCalibration import SensorCalibration
-from typing import Optional
+from typing import Optional, Union
 
 
 class DataLoaderSLAM:
@@ -15,15 +15,16 @@ class DataLoaderSLAM:
     """
 
     @staticmethod
-    def load_dataset(dataset_name: str, dataset_ver: str, home_dir: str, robot_names: list[str], use_lidar: bool,
-                     use_gt_odom: bool, skip_images: bool = False, skip_odom: bool = False,
+    def load_dataset(dataset_name: str, dataset_ver: str, data_dir: Union[str, Path], robot_names: list[str],
+                     use_lidar: bool, use_gt_odom: bool, skip_images: bool = False, skip_odom: bool = False,
                      skip_ground_truth: bool = False) -> tuple[dict[str, DataParams], dict[str, PathData]]:
-        """Dispatch to the DataLoaderSLAM subclass for the named dataset.
+        """Dispatch to the DataLoaderSLAM subclass for the named dataset, with each robot's ground truth moved onto
+        the FLU frame its estimated poses describe (see SensorCalibration.ground_truth_in_flu).
 
         Args:
             dataset_name: One of "airmuseum", "hercules", "kimera_multi", "constellation".
             dataset_ver: Dataset version/sequence name, used to locate the dataset on disk.
-            home_dir: Home directory under which `data/<dataset_dir_name>/...` is found.
+            data_dir: The folder holding the dataset folders (e.g. ~/data), see get_path.
             robot_names: Robots to load data for.
             use_lidar: Whether to load LiDAR instead of depth imagery.
             use_gt_odom: Whether to load ground-truth odometry instead of estimated odometry.
@@ -33,12 +34,36 @@ class DataLoaderSLAM:
 
         Returns:
             robot_data: {robot_name: DataParams} for each robot.
-            gt_pose_data: {robot_name: PathData} for each robot.
+            gt_pose_data: {robot_name: PathData} for each robot, in its FLU frame.
         """
         loader: type[DataLoaderSLAM] = DataLoaderSLAM.loader_for(dataset_name)
-        dataset_path: Path = loader.get_path(dataset_ver, home_dir)
-        return loader.load_data(dataset_path, robot_names, use_lidar, use_gt_odom, skip_images, skip_odom,
-                                 skip_ground_truth, **DataLoaderSLAM.loader_kwargs(dataset_name, dataset_ver))
+        dataset_path: Path = loader.get_path(dataset_ver, data_dir)
+        loaded: tuple[dict[str, DataParams], dict[str, PathData]] = loader.load_data(
+            dataset_path, robot_names, use_lidar, use_gt_odom, skip_images, skip_odom, skip_ground_truth,
+            **DataLoaderSLAM.loader_kwargs(dataset_name, dataset_ver))
+        for robot, gt in loaded[1].items():
+            loaded[0][robot].calibration.ground_truth_in_flu(gt)
+        return loaded
+
+    @staticmethod
+    def load_ground_truth(dataset_name: str, dataset_ver: str, data_dir: Union[str, Path],
+                          robot_names: list[str]) -> list[PathData]:
+        """
+        Only the robots' ground truth, exactly as load_dataset gives it (cropped and in each robot's FLU frame), for
+        evaluating against.
+
+        Args:
+            dataset_name: One of "airmuseum", "hercules", "kimera_multi", "constellation".
+            dataset_ver: Dataset version/sequence name.
+            data_dir: The folder holding the dataset folders (e.g. ~/data), see get_path.
+            robot_names: Robots to load ground truth for.
+        Returns:
+            list[PathData]: Each robot's ground truth, in robot_names order.
+        """
+        gt_pose_data: dict[str, PathData] = DataLoaderSLAM.load_dataset(
+            dataset_name, dataset_ver, data_dir, robot_names, use_lidar=False, use_gt_odom=False, skip_images=True,
+            skip_odom=True, skip_ground_truth=False)[1]
+        return [gt_pose_data[robot] for robot in robot_names]
 
     @staticmethod
     def loader_kwargs(dataset_name: str, dataset_ver: str) -> dict:
@@ -118,7 +143,7 @@ class DataLoaderSLAM:
         raise NotImplementedError("load_data must be called on a DataLoaderSLAM subclass (e.g. HerculesDataLoaderSLAM).")
 
     @staticmethod
-    def get_path(dataset_ver: str, home_dir: str) -> Path:
+    def get_path(dataset_ver: str, data_dir: Union[str, Path]) -> Path:
         """Where this dataset's data lives on disk, i.e. the path `load_data` is given. Must be implemented by subclasses.
 
         Exposed standalone (not just inlined into `load_dataset`) so callers that need the
@@ -127,7 +152,7 @@ class DataLoaderSLAM:
 
         Args:
             dataset_ver: Dataset version/sequence.
-            home_dir: Home directory whose data/ subdirectory holds the dataset families.
+            data_dir: The folder holding the dataset folders (e.g. ~/data, or the drive they are on).
 
         Returns:
             The dataset path for this family/version.

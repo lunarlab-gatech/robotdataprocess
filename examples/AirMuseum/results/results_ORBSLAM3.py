@@ -3,14 +3,12 @@ import getpass
 import numpy as np
 import os
 from pathlib import Path
-from robotdataprocess import TransformType, CameraData, ImageData, ImageDataOnDisk, TransformationData
+from robotdataprocess import TransformType, CameraData, ImageData, ImageDataOnDisk, PathData, TransformationData
+from robotdataprocess.data_loading.AirMuseumDataLoaderSLAM import AirMuseumDataLoaderSLAM
+from robotdataprocess.data_loading.DataLoaderSLAM import DataLoaderSLAM
 from robotdataprocess.data_types.OdometryData import OdometryData, CoordinateFrame
 from scipy.spatial.transform import Rotation as R
-import sys
 from typing import List
-
-sys.path.insert(0, str(Path(__file__).parent))
-from results_ROMAN import load_gt_data_ROMAN, NAME_TO_FRAME_MAP
 
 def main():
     robot_names: List[str] = ["drone", "robotA", "robotB", "robotC"]
@@ -34,6 +32,7 @@ def main():
     }
 
     # Get paths and names
+    data_dir = Path('/media') / getpass.getuser() / 'T73'
     dataset_path = Path('/media') / getpass.getuser() / 'T73' / 'AirMuseum_dataset' / dataset_seq
     dataset_config_path: Path = Path(dataset_path).parent
     base_path = Path(dataset_path) / "data"
@@ -75,10 +74,13 @@ def main():
 
         # ==================================== Load Transformations =========================================
         # Load and calculate T_IMU_CAMERA
-        H_O_to_I = TransformationData.from_kalibr(dataset_config_path / 'sensors' / calib_name, cam_id_to_calib_name[left_cam_id], "T_cam_imu", NAME_TO_FRAME_MAP[robot_name])
+        H_O_to_I = TransformationData.from_kalibr(dataset_config_path / 'sensors' / calib_name,
+                                                  cam_id_to_calib_name[left_cam_id], "T_cam_imu",
+                                                  AirMuseumDataLoaderSLAM.NAME_TO_FRAME_MAP[robot_name])
         local_axes_correction = TransformationData(
             H_O_to_I.child_frame_id, H_O_to_I.child_frame_id, np.zeros(3),
-            R.from_matrix(CoordinateFrame.get_rotation(CoordinateFrame.FLU, NAME_TO_FRAME_MAP[robot_name])).as_quat(),
+            R.from_matrix(CoordinateFrame.get_rotation(
+                CoordinateFrame.FLU, AirMuseumDataLoaderSLAM.NAME_TO_FRAME_MAP[robot_name])).as_quat(),
             H_O_to_I.frame)
         H_O_to_I = H_O_to_I.apply_transformation_right_side(local_axes_correction) # Updates local axes from default to FLU
         H_O_to_I.frame = CoordinateFrame.FLU
@@ -103,7 +105,7 @@ def main():
         est_data.apply_transformation_right_side(H_I_to_OR.invert().as_matrix())
 
         # Load gt_data
-        gt_data: OdometryData = load_gt_data_ROMAN(dataset_seq, [robot_name])[0]
+        gt_data: PathData = DataLoaderSLAM.load_ground_truth("airmuseum", dataset_seq, data_dir, [robot_name])[0]
 
         # Calculate RMS ATE, among other metrics
         metrics_dictionary, _, _ = OdometryData.align_and_calculate_traj_errors(gt_data, est_data, max_diff=0.1,

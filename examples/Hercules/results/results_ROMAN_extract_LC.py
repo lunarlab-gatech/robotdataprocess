@@ -1,4 +1,5 @@
 import copy
+import getpass
 import itertools
 import sys
 from pathlib import Path
@@ -6,9 +7,9 @@ from typing import Dict
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 sys.path.insert(0, str(Path(__file__).parent))
+from robotdataprocess.data_loading.DataLoaderSLAM import DataLoaderSLAM
 from robotdataprocess.data_types.LoopClosureData.LoopClosureData import LoopClosureData
 from robotdataprocess.data_types.SLAMData import SLAMData
-from results_ROMAN import load_gt_data_ROMAN
 
 def main():
     roman_root = Path('/home/dbutterfield3/Research/ROMAN_DEVEL')
@@ -27,7 +28,8 @@ def main():
         "Drone2": "D2"
     }
 
-    gt_list = load_gt_data_ROMAN(dataset_seq, pair)
+    data_dir = Path('/media') / getpass.getuser() / 'T73'
+    gt_list = DataLoaderSLAM.load_ground_truth(dataset_prefix, dataset_seq, data_dir, pair)
     gt_dict = {name: gt for name, gt in zip(pair, gt_list)}
 
     merged_lc_by_run: Dict[str, LoopClosureData] = {}

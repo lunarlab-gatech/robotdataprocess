@@ -1,12 +1,11 @@
 import getpass
-import re
 import sys
 from pathlib import Path
-from robotdataprocess import OdometryData, CoordinateFrame
-from typing import Dict, List
+from typing import Dict
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 sys.path.insert(0, str(Path(__file__).parent))
+from robotdataprocess.eval.GroundTruthLoader import GroundTruthLoader
 from robotdataprocess.eval.RobotGroup import RobotGroup, RobotGroupViz
 from robotdataprocess.eval.SLAMEvaluator import SLAMEvaluator
 from robotdataprocess.eval.SLAMMethod import SLAMMethod
@@ -19,24 +18,6 @@ OUTDOOR_SEQ = "campus_outdoor_1014_compressed"
 TUNNELS_ROBOTS = ("acl_jackal", "acl_jackal2", "sparkal1", "sparkal2", "hathor", "thoth", "apis", "sobek")
 HYBRID_ROBOTS = ("acl_jackal", "acl_jackal2", "sparkal1", "sparkal2", "hathor", "thoth", "apis", "sobek")
 OUTDOOR_ROBOTS = ("acl_jackal", "acl_jackal2", "sparkal1", "sparkal2", "hathor", "thoth")
-
-def load_gt_data_ROMAN(dataset_seq: str, robot_names: List) -> List[OdometryData]:
-    """
-    Load ground truth trajectories for a set of robots from <robot_name>_gt_odom.csv.
-
-    Returns:
-        List of OdometryData in the same order as robot_names, in FLU frame.
-    """
-
-    user = getpass.getuser()
-    dataset_number = re.search(r'\d{4}', dataset_seq).group()
-    gt_data: List[OdometryData] = []
-    for rn in robot_names:
-        data = OdometryData.from_csv('/media/' + user + '/T73/Kimera-Multi_Dataset/data/ground_truth/'
-                              + dataset_number + '/' + rn + '_gt_odom.csv', 'world', 'robot',
-                              CoordinateFrame.FLU, True, None, ts_in_ns=True)
-        gt_data.append(data)
-    return gt_data
 
 def make_viz_config() -> RobotGroupViz:
     """Builds the Kimera-Multi robot display config, shared across every grouping (no background image)."""
@@ -76,6 +57,8 @@ def main():
     figures_base_dir = Path('/home/' + user + '/Research/robotdataprocess/figures')
     roman_root = Path('/home/' + user + '/Research/ROMAN_DEVEL')
     critical_invocation_params = {"use_lidar": False, "use_gt_odom": False}
+    load_gt_data = GroundTruthLoader({seq: DATASET_NAME for seq in (TUNNELS_SEQ, HYBRID_SEQ, OUTDOOR_SEQ)},
+                                     Path('/media') / user / 'T73')
 
     # The four single-robot tunnel groups -- all from the same sequence.
     easy = SLAMEvaluator.make_robot_groups(DATASET_NAME, TUNNELS_SEQ,
@@ -101,7 +84,8 @@ def main():
 
     for output_name, robot_groups in [("Easy", easy), ("Medium", medium), ("Difficult", difficult)]:
         SLAMEvaluator.run_evaluation(roman_root, Path(DATASET_NAME) / output_name, methods, robot_groups,
-                                 critical_invocation_params, figures_base_dir, load_gt_data_ROMAN, failure_extent_fraction=0.10)
+                                 critical_invocation_params, figures_base_dir, load_gt_data,
+                                 failure_extent_fraction=0.10)
 
 if __name__ == "__main__":
     main()

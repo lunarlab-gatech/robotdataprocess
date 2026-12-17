@@ -1,11 +1,10 @@
 import getpass
 from pathlib import Path
+from robotdataprocess import PathData
+from robotdataprocess.data_loading.AirMuseumDataLoaderSLAM import AirMuseumDataLoaderSLAM
+from robotdataprocess.data_loading.DataLoaderSLAM import DataLoaderSLAM
 from robotdataprocess.data_types.OdometryData import OdometryData, CoordinateFrame
-import sys
 from typing import List
-
-sys.path.insert(0, str(Path(__file__).parent))
-from results_ROMAN import load_gt_data_ROMAN, NAME_TO_FRAME_MAP
 
 def main():
     robot_names: List[str] = ["drone", "robotA", "robotB", "robotC"]
@@ -13,6 +12,7 @@ def main():
     skip_robots: List = ["robotA", "robotB", "robotC"]
 
     # Get paths and names
+    data_dir = Path('/media') / getpass.getuser() / 'T73'
     dataset_path = Path('/media') / getpass.getuser() / 'T73' / 'AirMuseum_dataset' / dataset_seq
     results_path = Path(dataset_path) / "results"
 
@@ -25,10 +25,10 @@ def main():
         est_data = OdometryData.from_txt(
             results_path / 'OpenVINS' / robot_name / 'ov_estimate.txt',
             "world", "robot", CoordinateFrame.FLU, True, [0, 5, 6, 7, 4, 1, 2, 3])
-        est_data.redefine_local_axes(NAME_TO_FRAME_MAP[robot_name], CoordinateFrame.FLU)
+        est_data.redefine_local_axes(AirMuseumDataLoaderSLAM.NAME_TO_FRAME_MAP[robot_name], CoordinateFrame.FLU)
 
         # Load the ground truth, already in FLU frame
-        gt_data: OdometryData = load_gt_data_ROMAN(dataset_seq, [robot_name])[0]
+        gt_data: PathData = DataLoaderSLAM.load_ground_truth("airmuseum", dataset_seq, data_dir, [robot_name])[0]
 
         # Calculate RMS ATE, among other metrics
         metrics_dictionary, _, _ = OdometryData.align_and_calculate_traj_errors(gt_data, est_data, max_diff=0.1, visualize=True)

@@ -82,13 +82,13 @@ class TestGo2DataLoaderSLAM(unittest.TestCase):
             self.assertFalse(np.allclose(expected, wrong, atol=1e-3))
 
     def test_calibration_carries_the_driver_camera_and_both_extrinsics(self) -> None:
-        """Depth shares the driver's camera model, and T_OPT_to_GTF is exactly the inverse extrinsic."""
+        """Depth shares the driver's camera model, and T_OPT_to_FLU is exactly the inverse extrinsic."""
         calibration = Go2DataLoaderSLAM.get_calibration(self._go2_file(), 'Go2', self.CAMERA)
         self.assertIs(calibration.get_cam_params(CameraType.RGB), self.CAMERA)
         self.assertIs(calibration.get_cam_params(CameraType.DEPTH), self.CAMERA)
         np.testing.assert_allclose(calibration.T_O_to_OPT,
                                    self.GO2_T_BASE_IMU @ np.linalg.inv(self.T_CAM_IMU), atol=1e-12)
-        np.testing.assert_allclose(calibration.T_OPT_to_GTF,
+        np.testing.assert_allclose(calibration.T_OPT_to_FLU,
                                    self.T_CAM_IMU @ np.linalg.inv(self.GO2_T_BASE_IMU), atol=1e-12)
         self.assertIsNone(calibration.T_base_lidar)
 

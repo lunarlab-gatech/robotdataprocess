@@ -9,7 +9,7 @@ from pathlib import Path
 from robotdataprocess import CameraData, CoordinateFrame, ImageData, ImageDataOnDisk, OdometryData, SequentialDataLookupParams, TransformationData, TransformType
 from scipy.spatial.transform import Rotation as R
 from .SensorCalibration import SensorCalibration
-from typing import Optional
+from typing import Optional, Union
 
 
 class AirMuseumDataLoaderSLAM(DataLoaderSLAM):
@@ -254,14 +254,14 @@ class AirMuseumDataLoaderSLAM(DataLoaderSLAM):
             H_O_to_I.frame)
         H_O_to_I = H_O_to_I.apply_transformation_right_side(local_axes_correction) # Updates local axes from default to FLU
 
-        # Calculate T_OPT_TO_GTF (Should be called T_CAMERA_IMU)
+        # Calculate T_OPT_TO_FLU (Should be called T_CAMERA_IMU)
         H_I_to_O = H_O_to_I.invert()
 
         # The rectified model undistort_imagery_stereo leaves the left camera with: P's intrinsics, no distortion
         camera: CameraData = CameraData.from_K_mono('camera', cam_data_left.width, cam_data_left.height,
                                                     cam_data_left.P[:3, :3], np.zeros_like(cam_data_left.D))
         calibration: SensorCalibration = SensorCalibration(_camera=camera,
-                                                           T_OPT_to_GTF=H_O_to_I.as_matrix(),
+                                                           T_OPT_to_FLU=H_O_to_I.as_matrix(),
                                                            T_O_to_OPT=H_I_to_O.as_matrix())
         return calibration, cam_data_left, cam_data_right, R_rectify_left, H_I_to_O
 
@@ -365,6 +365,6 @@ class AirMuseumDataLoaderSLAM(DataLoaderSLAM):
         return ground_truth
 
     @staticmethod
-    def get_path(dataset_ver: str, home_dir: str) -> Path:
+    def get_path(dataset_ver: str, data_dir: Union[str, Path]) -> Path:
         """See DataLoaderSLAM.get_path."""
-        return Path(home_dir) / 'data' / "AirMuseum_dataset" / dataset_ver
+        return Path(data_dir) / "AirMuseum_dataset" / dataset_ver

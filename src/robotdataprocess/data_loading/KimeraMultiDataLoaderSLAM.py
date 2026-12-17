@@ -7,14 +7,14 @@ from pathlib import Path
 import re
 from robotdataprocess import CameraData, CoordinateFrame, ImageData, ImageDataOnDisk, OdometryData, SequentialDataLookupParams
 from .SensorCalibration import SensorCalibration
-from typing import Optional
+from typing import Optional, Union
 
 
 class KimeraMultiDataLoaderSLAM(DataLoaderSLAM):
     """Dataloader for the Kimera-Multi dataset."""
 
-    # Pose of the ground-truth frame (FLU) in the camera optical frame, shared by every robot.
-    T_OPT_TO_GTF: np.ndarray = np.array([[0, -1,  0, 0],
+    # Pose of the FLU frame (which its ground truth poses) in the camera optical frame, shared by every robot.
+    T_OPT_TO_FLU: np.ndarray = np.array([[0, -1,  0, 0],
                                          [0,  0, -1, 0],
                                          [1,  0,  0, 0],
                                          [0,  0,  0, 1]], dtype=np.float64)
@@ -108,7 +108,7 @@ class KimeraMultiDataLoaderSLAM(DataLoaderSLAM):
         # their convention for dataloading.
         return SensorCalibration(
             _camera=CameraData.from_K_mono('camera', rgb_inf.width, rgb_inf.height, rgb_inf.K, rgb_inf.D),
-            T_OPT_to_GTF=KimeraMultiDataLoaderSLAM.T_OPT_TO_GTF,
+            T_OPT_to_FLU=KimeraMultiDataLoaderSLAM.T_OPT_TO_FLU,
             _depth_camera=CameraData.from_K_mono('camera', depth_inf.width, depth_inf.height, depth_inf.K, depth_inf.D))
 
     @staticmethod
@@ -171,7 +171,7 @@ class KimeraMultiDataLoaderSLAM(DataLoaderSLAM):
                 raise NotImplementedError("This dataloader expects odometry data to have a local coordinate frame of RDF, " \
                                         "but GT Odom has local coordiante frame of FLU")
             # Coordinate Frame is None because frame is FLU but local coordinate frame is RDF; this gets corrected
-            # into full FLU when T_OPT_to_GTF is applied in the pipeline later
+            # into full FLU when T_OPT_to_FLU is applied in the pipeline later
             odom = OdometryData.from_ros1_bag(odom_path, f'/{robot}/kimera_vio_ros/odometry', CoordinateFrame.NONE)
         return rgb, depth, None, odom
 
@@ -195,6 +195,6 @@ class KimeraMultiDataLoaderSLAM(DataLoaderSLAM):
                 Path(dataset_path) / "ground_truth" / seq_num / (robot + "_gt_odom.csv"))
 
     @staticmethod
-    def get_path(dataset_ver: str, home_dir: str) -> Path:
+    def get_path(dataset_ver: str, data_dir: Union[str, Path]) -> Path:
         """See DataLoaderSLAM.get_path."""
-        return Path(home_dir) / 'data' / "Kimera-Multi_Dataset" / 'data'
+        return Path(data_dir) / "Kimera-Multi_Dataset" / 'data'

@@ -36,11 +36,11 @@ class _HerculesFixture(unittest.TestCase):
     DEPTH_TIMES: list = [Decimal('36.1'), Decimal('36.2')]
 
     # Hardcoded ROMAN-paper extrinsics, copied once from main as a lock
-    T_OPT_TO_GTF_HUSKY: np.ndarray = np.array([[-0.0, -1.0, -0.0, 0.055],
+    T_OPT_TO_FLU_HUSKY: np.ndarray = np.array([[-0.0, -1.0, -0.0, 0.055],
                                                [-0.0, -0.0, -1.0, 0.85],
                                                [1.0, 0.0, 0.0, 0.0],
                                                [0.0, 0.0, 0.0, 1.0]])
-    T_OPT_TO_GTF_DRONE: np.ndarray = np.array([[-0.0, -1.0, -0.0, 0.055],
+    T_OPT_TO_FLU_DRONE: np.ndarray = np.array([[-0.0, -1.0, -0.0, 0.055],
                                                [0.17364817766693036, -0.0, -0.9848077530122082, -0.2577384127858673],
                                                [0.9848077530122081, 0.0, 0.17364817766693036, -0.30995307802088673],
                                                [0.0, 0.0, 0.0, 1.0]])
@@ -233,7 +233,7 @@ class TestHerculesLoadData(_HerculesFixture):
         self.assertEqual(lookup_params(pose), SequentialDataLookupParams(interp=True, time_tol=10000.0))
 
         # Extrinsics
-        np.testing.assert_array_equal(params.calibration.T_OPT_to_GTF, self.B)
+        np.testing.assert_array_equal(params.calibration.T_OPT_to_FLU, self.B)
         np.testing.assert_array_equal(params.calibration.T_base_lidar, self.C)
 
         # Transform calls
@@ -303,7 +303,7 @@ class TestHerculesLoadData(_HerculesFixture):
         self.assertIsNone(params._depth_data)
         self.assertIsNone(params._lidar_data)
         self.assertEqual(self.tf_cls.from_HERCULES_settings_json.call_count, 2)
-        np.testing.assert_array_equal(params.calibration.T_OPT_to_GTF, self.B)
+        np.testing.assert_array_equal(params.calibration.T_OPT_to_FLU, self.B)
         np.testing.assert_array_equal(params.calibration.T_base_lidar, self.C)
         np.testing.assert_array_equal(params.calibration.T_O_to_OPT, self.A)
         self.assertEqual(list(gt.keys()), ["Husky1"])
@@ -367,7 +367,7 @@ class TestHerculesLoadData(_HerculesFixture):
         self.odom_cls.from_tum.assert_not_called()
         self.assertEqual(self.odom_cls.from_csv.mock_calls, [self._gt_csv_call('/ds/V2.4.F', 'Husky1')])
         np.testing.assert_array_equal(float_times(gt["Husky1"]), np.array([10.5, 10.75]))
-        np.testing.assert_array_equal(robot_data["Husky1"].calibration.T_OPT_to_GTF, self.B)
+        np.testing.assert_array_equal(robot_data["Husky1"].calibration.T_OPT_to_FLU, self.B)
 
     def test_skip_ground_truth(self) -> None:
         robot_data, gt = self._load(["Husky1"], skip_ground_truth=True)
@@ -377,14 +377,14 @@ class TestHerculesLoadData(_HerculesFixture):
         np.testing.assert_array_equal(float_times(robot_data["Husky1"]._pose_data), np.array([10.5, 10.75]))
 
     def test_replicate_hercules_constants(self) -> None:
-        cases: dict = {"Husky1": (self.T_OPT_TO_GTF_HUSKY, self.T_O_TO_OPT_HUSKY),
-                       "Drone1": (self.T_OPT_TO_GTF_DRONE, self.T_O_TO_OPT_DRONE)}
-        for robot, (T_OPT_to_GTF, T_O_to_OPT) in cases.items():
+        cases: dict = {"Husky1": (self.T_OPT_TO_FLU_HUSKY, self.T_O_TO_OPT_HUSKY),
+                       "Drone1": (self.T_OPT_TO_FLU_DRONE, self.T_O_TO_OPT_DRONE)}
+        for robot, (T_OPT_to_FLU, T_O_to_OPT) in cases.items():
             with self.subTest(robot=robot):
                 self._reset()
                 robot_data, gt = self._load([robot], replicate=True)
                 params: DataParams = robot_data[robot]
-                np.testing.assert_array_equal(params.calibration.T_OPT_to_GTF, T_OPT_to_GTF)
+                np.testing.assert_array_equal(params.calibration.T_OPT_to_FLU, T_OPT_to_FLU)
                 np.testing.assert_array_equal(params.calibration.T_O_to_OPT, T_O_to_OPT)
                 np.testing.assert_array_equal(params.calibration.T_base_lidar, self.C)
                 self.assertIs(gt[robot], self.csv_odoms[0])
@@ -452,8 +452,8 @@ class TestHerculesLoadData(_HerculesFixture):
         self.assertEqual(HerculesDataLoaderSLAM.HEIGHT, 480)
 
         expected_matrices: dict = {
-            "T_OPT_TO_GTF": {"Husky1": self.T_OPT_TO_GTF_HUSKY, "Husky2": self.T_OPT_TO_GTF_HUSKY,
-                             "Drone1": self.T_OPT_TO_GTF_DRONE, "Drone2": self.T_OPT_TO_GTF_DRONE},
+            "T_OPT_TO_FLU": {"Husky1": self.T_OPT_TO_FLU_HUSKY, "Husky2": self.T_OPT_TO_FLU_HUSKY,
+                             "Drone1": self.T_OPT_TO_FLU_DRONE, "Drone2": self.T_OPT_TO_FLU_DRONE},
             "T_O_TO_OPT": {"Husky1": self.T_O_TO_OPT_HUSKY, "Husky2": self.T_O_TO_OPT_HUSKY,
                                   "Drone1": self.T_O_TO_OPT_DRONE, "Drone2": self.T_O_TO_OPT_DRONE},
         }
@@ -485,7 +485,7 @@ class TestHerculesHelpers(_HerculesFixture):
         self.rc.apply_transformation_right_side.assert_called_once_with(self.tf_cls.optical_wrt_camera.return_value)
         self.ro.to_coordinate_frame.assert_called_once_with(CoordinateFrame.FLU, TransformType.ROTATION)
         self.bl.to_coordinate_frame.assert_called_once_with(CoordinateFrame.FLU, TransformType.CHANGE_OF_BASIS)
-        np.testing.assert_array_equal(calibration.T_OPT_to_GTF, self.B)
+        np.testing.assert_array_equal(calibration.T_OPT_to_FLU, self.B)
         np.testing.assert_array_equal(calibration.T_O_to_OPT, self.A)
         np.testing.assert_array_equal(calibration.T_base_lidar, self.C)
         self._assert_img_params(calibration.get_cam_params(CameraType.RGB))
@@ -496,13 +496,13 @@ class TestHerculesHelpers(_HerculesFixture):
             self.assertEqual(cls_mock.mock_calls, [])
 
     def test_get_calibration_replicate_constants(self) -> None:
-        cases: dict = {"Husky2": (self.T_OPT_TO_GTF_HUSKY, self.T_O_TO_OPT_HUSKY),
-                       "Drone2": (self.T_OPT_TO_GTF_DRONE, self.T_O_TO_OPT_DRONE)}
-        for robot, (T_OPT_to_GTF, T_O_to_OPT) in cases.items():
+        cases: dict = {"Husky2": (self.T_OPT_TO_FLU_HUSKY, self.T_O_TO_OPT_HUSKY),
+                       "Drone2": (self.T_OPT_TO_FLU_DRONE, self.T_O_TO_OPT_DRONE)}
+        for robot, (T_OPT_to_FLU, T_O_to_OPT) in cases.items():
             with self.subTest(robot=robot):
                 self._reset()
                 calibration = HerculesDataLoaderSLAM.get_calibration("/ds/V2.4.F", robot, replicate_hercules=True)
-                np.testing.assert_array_equal(calibration.T_OPT_to_GTF, T_OPT_to_GTF)
+                np.testing.assert_array_equal(calibration.T_OPT_to_FLU, T_OPT_to_FLU)
                 np.testing.assert_array_equal(calibration.T_O_to_OPT, T_O_to_OPT)
                 np.testing.assert_array_equal(calibration.T_base_lidar, self.C)
                 self._assert_img_params(calibration.get_cam_params(CameraType.RGB))
@@ -579,6 +579,18 @@ class TestLoaderIntrinsicsSkew(unittest.TestCase):
         K: np.ndarray = np.array(HerculesDataLoaderSLAM.K).reshape((3, 3))
         self.assertEqual(K[0, 1], 0)
         self.assertEqual(K[2].tolist(), [0, 0, 1])
+
+
+
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
+class TestHerculesGetPath(unittest.TestCase):
+    """get_path: a version's folder under the folder that holds the dataset folders."""
+
+    def test_get_path(self) -> None:
+        for version in ("V2.4.F", "SmallTownSequence"):
+            with self.subTest(version=version):
+                self.assertEqual(HerculesDataLoaderSLAM.get_path(version, "/d"),
+                                 Path(f'/d/Hercules_datasets/{version}'))
 
 
 if __name__ == '__main__':

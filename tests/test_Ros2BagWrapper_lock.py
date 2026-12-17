@@ -299,6 +299,19 @@ class TestRos2BagWrapperLock(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "^Topic '/c' doesn't exist in the current bag!$"):
             wrapper.get_topic_count('/c')
 
+    def test_get_time_span(self):
+        """The span runs from metadata.yaml's starting time for its duration, exact to the nanosecond."""
+        bag: Path = self.root / 'span_bag'
+        bag.mkdir()
+        (bag / 'metadata.yaml').write_text(
+            "rosbag2_bagfile_information:\n"
+            "  starting_time: {nanoseconds_since_epoch: 1797284917722989897}\n"
+            "  duration: {nanoseconds: 400969012345}\n")
+        with redirect_stdout(io.StringIO()):
+            wrapper = Ros2BagWrapper(bag, None)
+        self.assertEqual(wrapper.get_time_span(),
+                         (Decimal('1797284917.722989897'), Decimal('1797285318.692002242')))
+
     def test_extract_timestamp(self):
         """Header stamps become exact nanosecond Decimals; header-less messages raise ValueError."""
         msg = SimpleNamespace(header=SimpleNamespace(stamp=SimpleNamespace(sec=12, nanosec=5)))
@@ -318,8 +331,7 @@ class TestRos2BagWrapperLock(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             wrapper = Ros2BagWrapper(bag, None)
             out_bag = self.root / 'down'
-            wrapper.downsample(str(out_bag), {'/a': 0.5, '/b': 0.3, '/c': 1.0, '/e': 0.5, '/f': 0.5, '/missing': 1.0},
-                               False)
+            wrapper.downsample(str(out_bag), {'/a': 0.5, '/b': 0.3, '/c': 1.0, '/e': 0.5, '/f': 0.5, '/missing': 1.0})
         result = self._read_ros2(out_bag)
         self.assertEqual(sorted(result.keys()), ['/a', '/b', '/c', '/e', '/f'])
         kept: Dict[str, List[str]] = {}
@@ -338,19 +350,19 @@ class TestRos2BagWrapperLock(unittest.TestCase):
                 self.assertEqual(conn.ext.offered_qos_profiles, self._profiles([self._qos(self.durability_volatile)]))
 
     def test_downsample_errors(self):
-        """Unmentioned-topic mode, existing outputs and out-of-range ratios raise (in that order)."""
+        """Existing outputs and out-of-range ratios raise (in that order); there is no unmentioned-topic mode."""
         bag = self._string_bag('bag', {'/a': 2})
         with redirect_stdout(io.StringIO()):
             wrapper = Ros2BagWrapper(bag, None)
         existing = self.root / 'exists'
         existing.mkdir()
-        with self.assertRaisesRegex(NotImplementedError, '^Logic for this isnt fully tested$'):
+        with self.assertRaises(TypeError):
             wrapper.downsample(existing, {'/a': 2.0}, True)
         with self.assertRaisesRegex(AssertionError, '^Delete Output Directory first!$'):
-            wrapper.downsample(existing, {'/a': 2.0}, False)
+            wrapper.downsample(existing, {'/a': 2.0})
         for bad_ratio in [0, 0.0, -0.5, 1.0000001, 2]:
             with self.assertRaisesRegex(ValueError, r'^Downsample rates must be >0 and <= 1$'):
-                wrapper.downsample(self.root / 'never', {'/a': 1.0, '/b': bad_ratio}, False)
+                wrapper.downsample(self.root / 'never', {'/a': 1.0, '/b': bad_ratio})
         self.assertFalse((self.root / 'never').exists())
 
     # ============================== Cropping ==============================

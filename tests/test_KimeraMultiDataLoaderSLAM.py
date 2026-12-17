@@ -30,7 +30,7 @@ class _KimeraMultiFixture(unittest.TestCase):
     DEPTH_TIMES: list = [Decimal('2.1'), Decimal('2.2')]
 
     # Literal lock of the hardcoded camera->FLU extrinsic
-    T_OPT_TO_GTF: np.ndarray = np.array([[0, -1, 0, 0], [0, 0, -1, 0], [1, 0, 0, 0], [0, 0, 0, 1]], dtype=np.float64)
+    T_OPT_TO_FLU: np.ndarray = np.array([[0, -1, 0, 0], [0, 0, -1, 0], [1, 0, 0, 0], [0, 0, 0, 1]], dtype=np.float64)
 
     def setUp(self) -> None:
         self.stack: ExitStack = ExitStack()
@@ -166,8 +166,8 @@ class TestKimeraMultiLoadData(_KimeraMultiFixture):
 
         # DataParams
         self.assertEqual(list(robot_data.keys()), ["acl_jackal"])
-        np.testing.assert_array_equal(params.calibration.T_OPT_to_GTF, self.T_OPT_TO_GTF)
-        self.assertEqual(params.calibration.T_OPT_to_GTF.dtype, np.float64)
+        np.testing.assert_array_equal(params.calibration.T_OPT_to_FLU, self.T_OPT_TO_FLU)
+        self.assertEqual(params.calibration.T_OPT_to_FLU.dtype, np.float64)
         self.assertEqual(params.dt, 1 / 6)
         self.assertIsNone(params._lidar_data)
         self.assertIsNone(params.calibration.T_base_lidar)
@@ -274,7 +274,7 @@ class TestKimeraMultiHelpers(_KimeraMultiFixture):
             np.testing.assert_array_equal(img_data_params.K, K)
             np.testing.assert_array_equal(img_data_params.D, D)
             self.assertEqual((img_data_params.width, img_data_params.height), (self.WIDTH, self.HEIGHT))
-        np.testing.assert_array_equal(calibration.T_OPT_to_GTF, self.T_OPT_TO_GTF)
+        np.testing.assert_array_equal(calibration.T_OPT_to_FLU, self.T_OPT_TO_FLU)
         self.assertIsNone(calibration.T_O_to_OPT)
         self.assertIsNone(calibration.T_base_lidar)
         for reader in (self.img_cls.from_ros1_bag, self.odom_cls.from_csv, self.odom_cls.from_ros1_bag):
@@ -359,8 +359,8 @@ class TestKimeraMultiGetPath(unittest.TestCase):
     def test_path(self) -> None:
         for version in ("campus_tunnels_1207_compressed", "anything"):
             with self.subTest(version=version):
-                self.assertEqual(KimeraMultiDataLoaderSLAM.get_path(version, "/home/u"),
-                                 Path('/home/u/data/Kimera-Multi_Dataset/data'))
+                self.assertEqual(KimeraMultiDataLoaderSLAM.get_path(version, "/d"),
+                                 Path('/d/Kimera-Multi_Dataset/data'))
 
 
 if __name__ == "__main__":

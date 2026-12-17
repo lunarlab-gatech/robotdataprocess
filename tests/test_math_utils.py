@@ -9,6 +9,7 @@ from scipy.spatial.transform import Rotation as R
 from scipy.spatial.transform import Slerp
 from types import SimpleNamespace
 import unittest
+import unittest.mock
 
 # Robotdatapy-generated golden inputs/outputs (robotdatapy 1.0.3, numpy 1.24.4, scipy 1.13.1)
 T_GOLD = np.array([[0.36, 0.48, -0.8, 1.5], [-0.8, 0.6, 0.0, -2.25], [0.48, 0.64, 0.6, 0.125], [0.0, 0.0, 0.0, 1.0]])
@@ -361,8 +362,32 @@ class TestVersionStableRotations(unittest.TestCase):
         quats = [[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.7071067811865475, 0.7071067811865476], [0.1, 0.2, 0.3, 0.9]]
         np.testing.assert_allclose(math_utils.inverse_rotation(R.from_quat(quats)).as_quat(),
                                    [[-0.0, -0.0, -0.0, 1.0], [-0.0, -0.0, -0.7071067811865475, 0.7071067811865476],
-                                    [-0.10259783520851541, -0.20519567041703082, -0.3077935056255462, 0.9233805168766387]],
+                                    [-0.10259783520851541, -0.20519567041703082, -0.3077935056255462,
+                                     0.9233805168766387]],
                                    rtol=1e-12, atol=1e-12)
+
+    def test_inverse_rotation_under_scipy_that_negates_w(self):
+        """ Where scipy's inv() gives [x, y, z, -w] (scipy 1.10), the result is still the conjugate. """
+        quats = np.array([[0.0, 0.0, 0.7071067811865475, 0.7071067811865476], [0.1, 0.2, 0.3, 0.9]])
+        old_scipy_rot = SimpleNamespace(inv=lambda: R.from_quat(R.from_quat(quats).as_quat() * [1, 1, 1, -1]))
+        with unittest.mock.patch.object(math_utils, '_scipy_inv_negates_w', return_value=True):
+            inv = math_utils.inverse_rotation(old_scipy_rot)
+        np.testing.assert_allclose(inv.as_quat(),
+                                   [[-0.0, -0.0, -0.7071067811865475, 0.7071067811865476],
+                                    [-0.10259783520851541, -0.20519567041703082, -0.3077935056255462,
+                                     0.9233805168766387]],
+                                   rtol=1e-12, atol=1e-12)
+
+    def test_scipy_inv_negates_w_detection(self):
+        """ Detects scipy 1.10 by the sign of w in the identity's inverse (cached, so the cache is cleared around). """
+        self.addCleanup(math_utils._scipy_inv_negates_w.cache_clear)
+        for w, negates in [(-1.0, True), (1.0, False)]:
+            with self.subTest(w=w):
+                fake_r = SimpleNamespace(from_quat=lambda q, w=w: SimpleNamespace(
+                    inv=lambda: SimpleNamespace(as_quat=lambda: np.array([0.0, 0.0, 0.0, w]))))
+                math_utils._scipy_inv_negates_w.cache_clear()
+                with unittest.mock.patch.object(math_utils, 'R', fake_r):
+                    self.assertIs(negates, math_utils._scipy_inv_negates_w())
 
     def test_stable_slerp_random_keyframes(self):
         """ Matches scipy 1.15.3, including the previous interval (alpha 1) being used at an interior keyframe time. """

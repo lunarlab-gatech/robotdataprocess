@@ -153,11 +153,10 @@ class Ros2BagWrapper:
     # ============================= Downsampling ==============================
     # =========================================================================
 
-    def downsample(self, output_bag: Union[Path, str], topic_downsample_ratios: dict, include_unmentioned_topics: bool):
+    def downsample(self, output_bag: Union[Path, str], topic_downsample_ratios: dict):
         """
-        Downsample a ROS2 bag file by downsampling the frequency of specified topics. Additionally
-        includes or excludes unmentioned topics based on `include_unmentioned_topics` parameter, which
-        can be used to prune topics.
+        Downsample a ROS2 bag file by downsampling the frequency of specified topics. Topics not
+        mentioned are left out of the output bag, so this also prunes topics.
 
         If the number of msgs on a topic multiplied by the downsample ratio is not an integer
         (ex. 696 * 0.1 = 69.6), then the number of messages will be the nearest integer of the
@@ -166,15 +165,10 @@ class Ros2BagWrapper:
         Args:
             output_bag (Path | str): Path to the output ROS2 bag file.
             topic_downsample_ratios (dict): A dictionary mapping topic names to their downsample ratios.
-            include_unmentioned_topics (bool): Boolean indicating whether to include topics not
-                mentioned in the downsample list in the output bag.
         """
 
         # Convert to pathlib paths
         output_bag = Path(output_bag)
-
-        if include_unmentioned_topics:
-            raise NotImplementedError('Logic for this isnt fully tested')
 
         # Ensure we aren't overwriting an existing output bag
         if output_bag.exists():
@@ -208,7 +202,7 @@ class Ros2BagWrapper:
             with Ros2BagWrapper._create_writer2(output_bag) as writer:
                 conn_map = {}
                 for conn in connections:
-                    if (conn.topic in topic_downsample_ratios) or include_unmentioned_topics:
+                    if conn.topic in topic_downsample_ratios:
                         conn_map[conn.topic] = writer.add_connection(
                             topic=conn.topic,
                             msgtype=conn.msgtype,
@@ -228,10 +222,7 @@ class Ros2BagWrapper:
                 pbarW = tqdm.tqdm(total=None, desc="Writing Messages", unit=" messages")
 
                 # Iterate through reader only through desired topics
-                if include_unmentioned_topics:
-                    connections = reader.connections
-                else:
-                    connections = [x for x in reader.connections if x.topic in conn_map]
+                connections = [x for x in reader.connections if x.topic in conn_map]
 
                 # Interate through messages in the bag
                 for conn, timestamp, rawdata in reader.messages(connections=connections):
@@ -292,6 +283,17 @@ class Ros2BagWrapper:
             
         # If we get here, this topic doesn't exist in the bag
         raise ValueError(f"Topic '{topic_name}' doesn't exist in the current bag!")
+
+    def get_time_span(self) -> Tuple[Decimal, Decimal]:
+        """
+        When the bag's recording started and ended, exactly, from its metadata.yaml.
+
+        Returns:
+            Tuple[Decimal, Decimal]: (start, start + duration) in seconds since the Unix epoch.
+        """
+        info: dict = self.metadata['rosbag2_bagfile_information']
+        start: Decimal = Decimal(info['starting_time']['nanoseconds_since_epoch']) / Decimal(10**9)
+        return start, start + Decimal(info['duration']['nanoseconds']) / Decimal(10**9)
     
     # =========================================================================
     # ============================== Utilities ================================ 

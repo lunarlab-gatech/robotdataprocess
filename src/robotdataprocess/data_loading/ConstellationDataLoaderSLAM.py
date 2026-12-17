@@ -8,16 +8,19 @@ from pathlib import Path
 import re
 from robotdataprocess import CameraData, CoordinateFrame, ImageData, ImageDataOnDisk, OdometryData, PathData, SequentialDataLookupParams
 from robotdataprocess.data_types.GNSSData import GNSSData
+from robotdataprocess.ros.Ros2BagWrapper import Ros2BagWrapper
 from robotdataprocess.utils.conversion_utils import dec_arr_to_float_arr
+from robotdataprocess.utils.vicon_utils import read_vicon_capture_times
 from scipy.spatial.transform import Rotation as R
 from .SensorCalibration import SensorCalibration
-from typing import Optional
+from typing import Optional, Union
 
 
 class ConstellationDataLoaderSLAM(DataLoaderSLAM):
     """
     Dataloader for the Constellation dataset: one ROS2 bag and one phone-recorded GPX track per robot, with
-    the GPX track (in a shared ENU frame) as position-only ground truth. A version holding several recordings of one
+    the GPX track (in a shared ENU frame) as position-only ground truth, or from VICON_VERSIONS on a Vicon Tracker
+    export per recording (full poses in the VICON frame). A version holding several recordings of one
     robot names each recording's folder <Robot>_Run<n> (e.g. Go2_Run1): each loads with its robot's topics,
     calibration and settings, while what belongs to one recording (crop times, GNSS files, offline odometry, and
     per-version overrides) is looked up by the folder's name, which for a single recording is the robot's own.
@@ -99,11 +102,11 @@ class ConstellationDataLoaderSLAM(DataLoaderSLAM):
         "Thunderstrike": np.eye(4, dtype=np.float64),
     }
 
-    # Pitch-up (deg) about the odometry child's y-axis to the level GT frame; Thunderstrike measured at hover
-    GTF_PITCH_UP_DEG: dict[str, float] = {"Go2": 0.0, "Thunderstrike": 18.6}
+    # Pitch-up (deg) about the odometry child's y-axis to the level FLU frame; Thunderstrike measured at hover
+    FLU_PITCH_UP_DEG: dict[str, float] = {"Go2": 0.0, "Thunderstrike": 18.6}
 
     # Per version where it differs: V1.3 Thunderstrike's camera read 20.3 deg down at rest
-    GTF_PITCH_UP_DEG_BY_VERSION: dict[str, dict[str, float]] = {"V1.3": {"Thunderstrike": 20.0}}
+    FLU_PITCH_UP_DEG_BY_VERSION: dict[str, dict[str, float]] = {"V1.3": {"Thunderstrike": 20.0}}
 
     # Go2 GPS antenna position in the camera optical frame: 14 in behind the camera (-z), 1 in along +y
     GO2_GPS_IN_OPT: np.ndarray = np.array([0.0, 1.0 * 0.0254, -14.0 * 0.0254], dtype=np.float64)
@@ -134,6 +137,29 @@ class ConstellationDataLoaderSLAM(DataLoaderSLAM):
     # Per version, robots whose odometry is computed offline instead of read from the bag, by method: a TUM file of
     # colour optical frame poses in a z-up world. V1.1 Thunderstrike flew after dark, which broke its onboard VIO.
     RESULTS_ODOM_METHOD: dict[str, dict[str, str]] = {"V1.1": {"Thunderstrike": "DepthICP"}}
+
+    # Versions whose ground truth is a Vicon Tracker export and .xcp per recording, named ...-<Robot>-Run<n>, in this
+    # folder of data/
+    VICON_VERSIONS: tuple[str, ...] = ("V1.7",)
+    VICON_FOLDER: str = "Ground_Truth_VICON_Tracker"
+    # The VICON PC's standard-time UTC offset (EST)
+    VICON_UTC_OFFSET_H: int = -5
+    # Both poses around a GT lookup must be this close (s); covers V1.7's longest tracking gap (0.93 s, Go2_Run0)
+    VICON_GT_TIME_TOL: float = 1.0
+    # Rough pose of each robot's VICON body in its odometry child frame: hand-eye (AX = XB) fits of its V1.7 odometry
+    # to the VICON poses, averaged over both runs (which agree within 0.8 deg and 2.4 cm; height is weakly observed)
+    T_O_TO_VICON: dict[str, np.ndarray] = {
+        "Go2": np.array([[0.08203203413183052, -0.9965866612793616, -0.009261313959119926, -0.0215489793421904],
+                         [0.9964325896579437, 0.08219707394746006, -0.019124207226438417, 0.010133525012461135],
+                         [0.019820182737759325, -0.007659477431977737, 0.9997742208927529, 0.09016249170127921],
+                         [0.0, 0.0, 0.0, 1.0]], dtype=np.float64),
+        "Thunderstrike": np.array([[0.0011285427780090562, -0.940651224353981, -0.3393729519460169,
+                                    -0.1298139149593679],
+                                   [0.9995129787965659, 0.011644557478088402, -0.028951847926407176,
+                                    -0.011941277257210708],
+                                   [0.03118543904472912, -0.33917499672366, 0.9402062486439299, 0.008396655818677897],
+                                   [0.0, 0.0, 0.0, 1.0]], dtype=np.float64),
+    }
 
     @staticmethod
     def load_data(dataset_path: str, robot_names: list[str], use_lidar: bool, use_gt_odom: bool,
@@ -212,19 +238,33 @@ class ConstellationDataLoaderSLAM(DataLoaderSLAM):
                                                         ConstellationDataLoaderSLAM._topic(dataset_path, robot,
                                                                                            'camera_info'))
 
-        # Odometry child frame -> optical through the IMU, then optical -> the level ground-truth frame at the antenna
+        # Odometry child frame -> optical through the IMU, then optical -> the level FLU frame (see _T_O_to_FLU)
         T_O_to_OPT: np.ndarray = ConstellationDataLoaderSLAM._T_O_to_OPT(robot)
-        T_OPT_to_GTF: np.ndarray = (np.linalg.inv(T_O_to_OPT)
-                                    @ ConstellationDataLoaderSLAM._T_O_to_GTF(dataset_path, robot, T_O_to_OPT))
+        T_O_to_FLU: np.ndarray = ConstellationDataLoaderSLAM._T_O_to_FLU(dataset_path, robot, T_O_to_OPT)
+        T_OPT_to_FLU: np.ndarray = np.linalg.inv(T_O_to_OPT) @ T_O_to_FLU
+
+        # VICON ground truth poses the VICON body, so give its pose in the FLU frame; GNSS ground truth is the FLU frame
+        T_FLU_to_GTF: Optional[np.ndarray] = None
+        if ConstellationDataLoaderSLAM._has_vicon(dataset_path):
+            T_FLU_to_GTF = (np.linalg.inv(T_O_to_FLU)
+                            @ ConstellationDataLoaderSLAM.T_O_TO_VICON[ConstellationDataLoaderSLAM._robot_type(robot)])
 
         camera: CameraData = CameraData.from_K_mono('camera', cam_info.width, cam_info.height, cam_info.K, cam_info.D)
-        return SensorCalibration(_camera=camera, T_OPT_to_GTF=T_OPT_to_GTF, T_O_to_OPT=T_O_to_OPT)
+        return SensorCalibration(_camera=camera, T_OPT_to_FLU=T_OPT_to_FLU, T_O_to_OPT=T_O_to_OPT,
+                                 T_FLU_to_GTF=T_FLU_to_GTF)
 
     @staticmethod
     def get_gt_pose(dataset_path: str, robot: str) -> PathData:
         """
-        Ground truth positions for one Constellation robot: its GNSS track in the ENU frame shared by every robot,
-        with identity orientations as GNSS records none.
+        Ground truth for one Constellation robot. For VICON_VERSIONS it is the recording's Vicon Tracker poses of the
+        robot's VICON body (whose pose in the FLU frame is get_calibration's T_FLU_to_GTF, from the rough T_O_TO_VICON)
+        in the VICON frame shared by every robot (see PathData.from_vicon_tracker_csv), cropped to where its bag and
+        the capture overlap. Its times are on the VICON PC's clock, which is assumed close enough to the robots' that
+        no offset between them is corrected. V1.7's tracking glitches are left in: brief jumps of over 10 deg or 5 cm
+        between frames (Go2_Run0 85, Go2_Run1 7 including a 174 deg flip at frame 14182, Thunderstrike_Run0 6,
+        Thunderstrike_Run1 none) besides untracked frames, which are dropped.
+        Otherwise it is the robot's GNSS track in the ENU frame shared by every robot, with identity orientations as
+        GNSS records none.
 
         Args:
             dataset_path: Root directory for one dataset version (e.g. ".../Constellation_Dataset/V1.0").
@@ -233,6 +273,16 @@ class ConstellationDataLoaderSLAM(DataLoaderSLAM):
             PathData: The robot's ground-truth trajectory, with its lookup params set.
         """
         ConstellationDataLoaderSLAM._robot_type(robot)
+        if ConstellationDataLoaderSLAM._has_vicon(dataset_path):
+            # Assumes the VICON PC's clock matches the robots' closely enough to compare against their streams
+            csv_path: Path = ConstellationDataLoaderSLAM._vicon_csv(dataset_path, robot)
+            vicon_path: PathData = PathData.from_vicon_tracker_csv(
+                csv_path, csv_path.with_suffix('.xcp'), 'vicon', CoordinateFrame.FLU,
+                ConstellationDataLoaderSLAM.VICON_UTC_OFFSET_H)
+            vicon_path.crop_data(*ConstellationDataLoaderSLAM._crop_times(dataset_path, robot))
+            vicon_path.set_lookup_params(
+                SequentialDataLookupParams(interp=True, time_tol=ConstellationDataLoaderSLAM.VICON_GT_TIME_TOL))
+            return vicon_path
         if ConstellationDataLoaderSLAM._recorded_by_nexus(dataset_path):
             raise NotImplementedError(f"Constellation {Path(dataset_path).name} ground truth comes from VICON, which "
                                       "is not read yet; load with skip_ground_truth.")
@@ -247,9 +297,10 @@ class ConstellationDataLoaderSLAM(DataLoaderSLAM):
                             skip_images: bool = False, skip_odom: bool = False) -> \
                             tuple[Optional[ImageDataOnDisk], Optional[ImageDataOnDisk], None, Optional[OdometryData]]:
         """
-        Raw robotdataprocess sensor streams for one Constellation robot, cropped to its GPX track's span so results
-        match whether or not ground truth is loaded. Odometry is the bag's, rotated into a z-up world frame where it is
-        not already one, or for robots in RESULTS_ODOM_METHOD the offline result in the odometry child frame.
+        Raw robotdataprocess sensor streams for one Constellation robot, cropped to its ground truth's span (see
+        _crop_times) so results match whether or not ground truth is loaded. Odometry is the bag's, rotated into a z-up
+        world frame where it is not already one, or for robots in RESULTS_ODOM_METHOD the offline result in the odometry
+        child frame.
 
         Args:
             dataset_path: Root directory for one dataset version (e.g. ".../Constellation_Dataset/V1.0").
@@ -268,10 +319,11 @@ class ConstellationDataLoaderSLAM(DataLoaderSLAM):
             raise NotImplementedError("Constellation ground truth is GPX positions without orientation, so it cannot "
                                       "replace odometry!")
         bag_path: Path = ConstellationDataLoaderSLAM._bag_path(dataset_path, robot)
-        # Versions recorded by constellation-nexus are not cropped
+        # Versions recorded by constellation-nexus are not cropped, unless their ground truth is VICON's
         nexus: bool = ConstellationDataLoaderSLAM._recorded_by_nexus(dataset_path)
-        crop: Optional[tuple[Decimal, Decimal]] = (None if nexus
-                                                   else ConstellationDataLoaderSLAM._crop_times(dataset_path, robot))
+        crop: Optional[tuple[Decimal, Decimal]] = (
+            None if nexus and not ConstellationDataLoaderSLAM._has_vicon(dataset_path)
+            else ConstellationDataLoaderSLAM._crop_times(dataset_path, robot))
 
         # Load RGB and depth (lazy, read from the bag on access)
         rgb: Optional[ImageDataOnDisk] = None
@@ -309,9 +361,9 @@ class ConstellationDataLoaderSLAM(DataLoaderSLAM):
         return rgb, depth, None, odom
 
     @staticmethod
-    def get_path(dataset_ver: str, home_dir: str) -> Path:
+    def get_path(dataset_ver: str, data_dir: Union[str, Path]) -> Path:
         """See DataLoaderSLAM.get_path."""
-        return Path(home_dir) / 'data' / "Constellation_Dataset" / dataset_ver
+        return Path(data_dir) / "Constellation_Dataset" / dataset_ver
 
     @staticmethod
     def _robot_type(robot: str) -> str:
@@ -345,6 +397,32 @@ class ConstellationDataLoaderSLAM(DataLoaderSLAM):
         if ConstellationDataLoaderSLAM._recorded_by_nexus(dataset_path):
             return ConstellationDataLoaderSLAM.NEXUS_TOPICS[robot_type][stream]
         return f'/{robot_type}/{stream}'
+
+    @staticmethod
+    def _has_vicon(dataset_path: str) -> bool:
+        """Whether a dataset version's ground truth is Vicon Tracker's (see VICON_VERSIONS)."""
+        return Path(dataset_path).name in ConstellationDataLoaderSLAM.VICON_VERSIONS
+
+    @staticmethod
+    def _vicon_csv(dataset_path: str, robot: str) -> Path:
+        """
+        One recording's Vicon Tracker export: the file in VICON_FOLDER named for it with dashes (e.g. Go2_Run1's ends
+        in -Go2-Run1.csv); its .xcp has the same name.
+
+        Args:
+            dataset_path: Root directory for one dataset version (e.g. ".../Constellation_Dataset/V1.7").
+            robot: Robot or recording name (e.g. "Go2_Run1").
+        Returns:
+            Path: The export's path.
+        Raises:
+            ValueError: If there is not exactly one such file.
+        """
+        suffix: str = '-' + robot.replace('_', '-') + '.csv'
+        folder: Path = Path(dataset_path) / 'data' / ConstellationDataLoaderSLAM.VICON_FOLDER
+        found: list[Path] = sorted(p for p in folder.iterdir() if p.name.endswith(suffix))
+        if len(found) != 1:
+            raise ValueError(f"Expected one Vicon Tracker export ending in {suffix} in {folder}, found {found}.")
+        return found[0]
 
     @staticmethod
     def _bag_path(dataset_path: str, robot: str) -> Path:
@@ -415,15 +493,29 @@ class ConstellationDataLoaderSLAM(DataLoaderSLAM):
     @staticmethod
     def _crop_times(dataset_path: str, robot: str) -> tuple[Decimal, Decimal]:
         """
-        The span to crop one robot's sensor streams to: its CROP_TIMES for the version, otherwise its GNSS track's span,
-        outside of which its ground truth cannot be queried.
+        The span to crop one robot's sensor streams to: for VICON_VERSIONS where its bag and the VICON capture
+        overlap, otherwise its CROP_TIMES for the version, otherwise its GNSS track's span, outside of which its
+        ground truth cannot be queried.
 
         Args:
             dataset_path: Root directory for one dataset version (e.g. ".../Constellation_Dataset/V1.0").
             robot: Robot or recording name (e.g. "Go2" or "Go2_Run1").
         Returns:
             tuple: (start, end) absolute timestamps in seconds.
+        Raises:
+            ValueError: If the bag and the VICON capture do not overlap.
         """
+        if ConstellationDataLoaderSLAM._has_vicon(dataset_path):
+            bag_start, bag_end = Ros2BagWrapper(ConstellationDataLoaderSLAM._bag_path(dataset_path, robot),
+                                                None).get_time_span()
+            capture_start, capture_end = read_vicon_capture_times(
+                ConstellationDataLoaderSLAM._vicon_csv(dataset_path, robot).with_suffix('.xcp'),
+                ConstellationDataLoaderSLAM.VICON_UTC_OFFSET_H)
+            start, end = max(bag_start, capture_start), min(bag_end, capture_end)
+            if start >= end:
+                raise ValueError(f"{robot}'s bag ({bag_start}-{bag_end} s) and VICON capture ({capture_start}-"
+                                 f"{capture_end} s) do not overlap.")
+            return start, end
         crop: Optional[tuple[str, str]] = ConstellationDataLoaderSLAM.CROP_TIMES.get(
             Path(dataset_path).name, {}).get(robot)
         if crop is not None:
@@ -446,40 +538,42 @@ class ConstellationDataLoaderSLAM(DataLoaderSLAM):
                 @ np.linalg.inv(ConstellationDataLoaderSLAM.T_OPT_TO_IMU[robot_type]))
 
     @staticmethod
-    def _T_O_to_GTF(dataset_path: str, robot: str, T_O_to_OPT: np.ndarray) -> np.ndarray:
+    def _T_O_to_FLU(dataset_path: str, robot: str, T_O_to_OPT: np.ndarray) -> np.ndarray:
         """
-        Pose of the ground-truth frame in the odometry child frame (O, as in T_O_to_OPT): level FLU axes from the
-        version's GTF pitch, placed at the robot's GPS antenna.
+        Pose of the FLU frame in the odometry child frame (O, as in T_O_to_OPT): level FLU axes from the version's
+        pitch, placed at the camera for VICON_VERSIONS, otherwise at the robot's GPS antenna (its GNSS ground truth).
 
         Args:
             dataset_path: Root directory for one dataset version (e.g. ".../Constellation_Dataset/V1.0").
             robot: Robot or recording name (e.g. "Go2" or "Go2_Run1").
             T_O_to_OPT: Pose of the camera optical frame in the odometry child frame.
         Returns:
-            np.ndarray: 4x4 pose of the ground-truth frame in the odometry child frame.
+            np.ndarray: 4x4 pose of the FLU frame in the odometry child frame.
         """
         version: str = Path(dataset_path).name
         robot_type: str = ConstellationDataLoaderSLAM._robot_type(robot)
-        pitch_up_deg: float = ConstellationDataLoaderSLAM.GTF_PITCH_UP_DEG_BY_VERSION.get(version, {}).get(
-            robot, ConstellationDataLoaderSLAM.GTF_PITCH_UP_DEG[robot_type])
-        R_O_to_GTF: np.ndarray = R.from_euler('y', -pitch_up_deg, degrees=True).as_matrix()
-        T_O_to_GTF: np.ndarray = np.eye(4)
-        T_O_to_GTF[:3, :3] = R_O_to_GTF
+        pitch_up_deg: float = ConstellationDataLoaderSLAM.FLU_PITCH_UP_DEG_BY_VERSION.get(version, {}).get(
+            robot, ConstellationDataLoaderSLAM.FLU_PITCH_UP_DEG[robot_type])
+        R_O_to_FLU: np.ndarray = R.from_euler('y', -pitch_up_deg, degrees=True).as_matrix()
+        T_O_to_FLU: np.ndarray = np.eye(4)
+        T_O_to_FLU[:3, :3] = R_O_to_FLU
 
-        # Go2's antenna is measured in its camera's optical frame; Thunderstrike's along the level axes, from its
-        # camera where the version lists it, otherwise from its IMU
+        # At the camera with VICON; else Go2's antenna is measured in its camera's optical frame, and Thunderstrike's
+        # along the level axes, from its camera where the version lists it, otherwise from its IMU
         gps_from_camera: Optional[np.ndarray] = (
             ConstellationDataLoaderSLAM.THUNDERSTRIKE_GPS_FROM_CAMERA_BY_VERSION.get(version))
-        if robot_type == "Go2":
+        if ConstellationDataLoaderSLAM._has_vicon(dataset_path):
+            T_O_to_FLU[:3, 3] = T_O_to_OPT[:3, 3]
+        elif robot_type == "Go2":
             gps_in_opt: np.ndarray = ConstellationDataLoaderSLAM.GO2_GPS_IN_OPT_BY_VERSION.get(
                 version, ConstellationDataLoaderSLAM.GO2_GPS_IN_OPT)
-            T_O_to_GTF[:3, 3] = (T_O_to_OPT @ np.append(gps_in_opt, 1.0))[:3]
+            T_O_to_FLU[:3, 3] = (T_O_to_OPT @ np.append(gps_in_opt, 1.0))[:3]
         elif gps_from_camera is not None:
-            T_O_to_GTF[:3, 3] = T_O_to_OPT[:3, 3] + R_O_to_GTF @ gps_from_camera
+            T_O_to_FLU[:3, 3] = T_O_to_OPT[:3, 3] + R_O_to_FLU @ gps_from_camera
         else:
-            T_O_to_GTF[:3, 3] = (ConstellationDataLoaderSLAM.T_O_TO_IMU[robot_type][:3, 3]
-                                 + R_O_to_GTF @ ConstellationDataLoaderSLAM.THUNDERSTRIKE_GPS_FROM_IMU)
-        return T_O_to_GTF
+            T_O_to_FLU[:3, 3] = (ConstellationDataLoaderSLAM.T_O_TO_IMU[robot_type][:3, 3]
+                                 + R_O_to_FLU @ ConstellationDataLoaderSLAM.THUNDERSTRIKE_GPS_FROM_IMU)
+        return T_O_to_FLU
 
     @staticmethod
     def _T_GW_to_W(dataset_path: str, robot: str) -> Optional[np.ndarray]:

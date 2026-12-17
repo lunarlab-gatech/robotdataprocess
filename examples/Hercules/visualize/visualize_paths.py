@@ -1,12 +1,12 @@
 import getpass
 import sys
 from pathlib import Path
-from robotdataprocess import OdometryData, PathData
+from robotdataprocess import PathData
+from robotdataprocess.data_loading.DataLoaderSLAM import DataLoaderSLAM
 from typing import Dict, List
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 sys.path.insert(0, str(Path(__file__).parent.parent / 'results'))
-from results_ROMAN import load_gt_data_ROMAN
 
 def main():
     """
@@ -41,7 +41,8 @@ def main():
         "UAV2": "#1B0ED5",
     }
 
-    gt_data_list: List[OdometryData] = load_gt_data_ROMAN(dataset_seq, robot_names)
+    data_dir = Path('/media') / user / 'T73'
+    gt_data_list: List[PathData] = DataLoaderSLAM.load_ground_truth("hercules", dataset_seq, data_dir, robot_names)
 
     dataList = gt_data_list
     nameList = [name_map[rn] + " (GT)" for rn in robot_names]

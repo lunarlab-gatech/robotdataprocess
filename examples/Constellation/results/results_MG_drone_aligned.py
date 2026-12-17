@@ -4,6 +4,8 @@ import numpy as np
 import sys
 from pathlib import Path
 from PIL import Image
+from robotdataprocess.data_loading.ConstellationDataLoaderSLAM import ConstellationDataLoaderSLAM
+from robotdataprocess.data_loading.DataLoaderSLAM import DataLoaderSLAM
 from robotdataprocess.data_types.PathData import PathData
 from robotdataprocess.data_types.SLAMData import SLAMData
 from robotdataprocess.utils.conversion_utils import dec_arr_to_float_arr
@@ -11,8 +13,6 @@ from robotdataprocess.utils.visualization_utils import download_satellite_image
 import tempfile
 
 sys.path.insert(0, str(Path('/home') / getpass.getuser() / 'Research' / 'ROMAN_DEVEL'))
-sys.path.insert(0, str(Path(__file__).parent))
-from results_ROMAN import gnss_to_gt_data_ROMAN, load_gnss_ROMAN
 
 def main():
 
@@ -39,8 +39,8 @@ def main():
     system_params = SLAMData.load_system_params(roman_root, "constellation", dataset_version, method)
     est_data_lst = SLAMData.load_est_data(roman_root, system_params, robot_names, critical_invocation_params)
     drone_est = est_data_lst[robot_names.index(drone_name)]
-    gnss_list, origin = load_gnss_ROMAN(dataset_version, robot_names)
-    drone_gt = gnss_to_gt_data_ROMAN([gnss_list[robot_names.index(drone_name)]], origin)[0]
+    data_dir = Path('/media') / user / 'T73'
+    drone_gt: PathData = DataLoaderSLAM.load_ground_truth("constellation", dataset_version, data_dir, [drone_name])[0]
 
     # GNSS has no orientation, so only ATE is meaningful (rotation errors and RTE need GT orientations)
     drone_est_align, drone_gt_synced = PathData.align(drone_gt, drone_est, max_diff=0.1)
@@ -64,6 +64,9 @@ def main():
     start_metrics_dictionary = PathData.calculate_traj_errors(drone_gt_synced, drone_est_align)
     print("Robot: ", drone_name, "RMS ATE (Start-Anchored): ", start_metrics_dictionary.APE.translation_part.rmse)
 
+    # GNSS tracks and their ENU origin, only to place the satellite imagery
+    gnss_list, origin = ConstellationDataLoaderSLAM._load_gnss_and_origin(
+        str(ConstellationDataLoaderSLAM.get_path(dataset_version, data_dir)), robot_names)
     lat_lon = np.concatenate([dec_arr_to_float_arr(gnss.lat_lon_alt[:, :2]) for gnss in gnss_list])
     with tempfile.TemporaryDirectory() as tmp_dir:
         image_path = Path(tmp_dir) / 'satellite.png'

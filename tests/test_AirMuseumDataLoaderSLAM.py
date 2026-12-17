@@ -262,7 +262,7 @@ class TestAirMuseumLoadData(_AirMuseumFixture):
         np.testing.assert_array_equal(axes_args[2], np.zeros(3))
         np.testing.assert_allclose(axes_args[3], R.from_euler('x', 20, degrees=True).as_quat())
         self.kalibr_tfs[0].apply_transformation_right_side.assert_called_once_with(axes_tf)
-        np.testing.assert_array_equal(params.calibration.T_OPT_to_GTF, self.A)
+        np.testing.assert_array_equal(params.calibration.T_OPT_to_FLU, self.A)
 
         # ORB-SLAM3 odometry, re-targeted from the rectified camera to the IMU
         self.odom_cls.from_tum.assert_called_once_with(
@@ -471,7 +471,7 @@ class TestAirMuseumHelpers(_AirMuseumFixture):
 
                 # The rectified left camera model, the axes-corrected extrinsic and its inverse
                 self._assert_rectified(calibration.get_cam_params(CameraType.RGB))
-                np.testing.assert_array_equal(calibration.T_OPT_to_GTF, self.A)
+                np.testing.assert_array_equal(calibration.T_OPT_to_FLU, self.A)
                 np.testing.assert_array_equal(calibration.T_O_to_OPT, self.B)
                 self.assertIsNone(calibration.T_base_lidar)
                 self.assertIs(calibration.get_cam_params(CameraType.DEPTH), calibration.get_cam_params(CameraType.RGB))
@@ -559,8 +559,8 @@ class TestAirMuseumGetPath(unittest.TestCase):
     """AirMuseumDataLoaderSLAM.get_path."""
 
     def test_path(self) -> None:
-        self.assertEqual(AirMuseumDataLoaderSLAM.get_path("Scenario4", "/home/u"),
-                         Path('/home/u/data/AirMuseum_dataset/Scenario4'))
+        self.assertEqual(AirMuseumDataLoaderSLAM.get_path("Scenario4", "/d"),
+                         Path('/d/AirMuseum_dataset/Scenario4'))
 
 
 if __name__ == "__main__":

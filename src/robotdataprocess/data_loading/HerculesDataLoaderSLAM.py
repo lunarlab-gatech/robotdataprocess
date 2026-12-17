@@ -8,7 +8,7 @@ from pathlib import Path
 from robotdataprocess import CameraData, CoordinateFrame, ImageData, ImageDataOnDisk, LiDARData, OdometryData, SequentialDataLookupParams, TransformationData, TransformType
 from scipy.spatial.transform import Rotation as R
 from .SensorCalibration import SensorCalibration
-from typing import Optional
+from typing import Optional, Union
 
 
 class HerculesDataLoaderSLAM(DataLoaderSLAM):
@@ -60,7 +60,7 @@ class HerculesDataLoaderSLAM(DataLoaderSLAM):
     WIDTH: int = 752
     HEIGHT: int = 480
 
-    T_OPT_TO_GTF: dict[str, np.ndarray] = {
+    T_OPT_TO_FLU: dict[str, np.ndarray] = {
         "Husky1": np.array([-0.0, -1.0, -0.0, 0.055,
                             -0.0, -0.0, -1.0, 0.85,
                              1.0,  0.0,  0.0, 0.0,
@@ -282,7 +282,7 @@ class HerculesDataLoaderSLAM(DataLoaderSLAM):
         H_R_to_O: TransformationData = H_R_to_C.apply_transformation_right_side(H_C_to_O)
         H_R_to_O_in_FLU: TransformationData = H_R_to_O.to_coordinate_frame(CoordinateFrame.FLU, TransformType.ROTATION) # We want optical axes preserved
 
-        # Calculate T_OPT_TO_GTF
+        # Calculate T_OPT_TO_FLU
         H_O_to_R_in_FLU: TransformationData = H_R_to_O_in_FLU.invert()
 
         # Load and calculate T_Base_LIDAR
@@ -290,10 +290,11 @@ class HerculesDataLoaderSLAM(DataLoaderSLAM):
         H_B_to_L_in_FLU: TransformationData = H_B_to_L.to_coordinate_frame(CoordinateFrame.FLU, TransformType.CHANGE_OF_BASIS)
 
         T_O_to_OPT: np.ndarray = HerculesDataLoaderSLAM.T_O_TO_OPT[robot] if replicate_hercules else H_R_to_O_in_FLU.as_matrix()
-        T_OPT_to_GTF: np.ndarray = HerculesDataLoaderSLAM.T_OPT_TO_GTF[robot] if replicate_hercules else H_O_to_R_in_FLU.as_matrix()
+        T_OPT_to_FLU: np.ndarray = (HerculesDataLoaderSLAM.T_OPT_TO_FLU[robot] if replicate_hercules
+                                    else H_O_to_R_in_FLU.as_matrix())
         camera: CameraData = CameraData.from_K_mono('camera', HerculesDataLoaderSLAM.WIDTH, HerculesDataLoaderSLAM.HEIGHT,
                                                     HerculesDataLoaderSLAM.K, HerculesDataLoaderSLAM.D)
-        return SensorCalibration(_camera=camera, T_OPT_to_GTF=T_OPT_to_GTF,
+        return SensorCalibration(_camera=camera, T_OPT_to_FLU=T_OPT_to_FLU,
                                  T_O_to_OPT=T_O_to_OPT, T_base_lidar=H_B_to_L_in_FLU.as_matrix())
 
     @staticmethod
@@ -319,6 +320,6 @@ class HerculesDataLoaderSLAM(DataLoaderSLAM):
         return ground_truth
 
     @staticmethod
-    def get_path(dataset_ver: str, home_dir: str) -> Path:
+    def get_path(dataset_ver: str, data_dir: Union[str, Path]) -> Path:
         """See DataLoaderSLAM.get_path."""
-        return Path(home_dir) / 'data' / "Hercules_datasets" / dataset_ver
+        return Path(data_dir) / "Hercules_datasets" / dataset_ver

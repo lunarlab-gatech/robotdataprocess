@@ -1,17 +1,13 @@
 import getpass
-import sys
 from pathlib import Path
+from robotdataprocess.data_loading.ConstellationDataLoaderSLAM import ConstellationDataLoaderSLAM
+from robotdataprocess.data_loading.DataLoaderSLAM import DataLoaderSLAM
 from robotdataprocess.data_types.OdometryData import OdometryData, CoordinateFrame
 from robotdataprocess.data_types.PathData import PathData
 from robotdataprocess.utils.conversion_utils import dec_arr_to_float_arr
 from robotdataprocess.utils.visualization_utils import download_satellite_image
 import tempfile
 from typing import Tuple
-
-sys.path.insert(0, str(Path('/home') / getpass.getuser() / 'Research' / 'ROMAN_DEVEL'))
-sys.path.insert(0, str(Path(__file__).parent))
-from MeronomyGraph.data_loading.constellation import ConstellationDataLoaderSLAM
-from results_ROMAN import gnss_to_gt_data_ROMAN, load_gnss_ROMAN
 
 def load_odom(dataset_path: str, robot_name: str) -> Tuple[OdometryData, OdometryData]:
     """
@@ -28,7 +24,7 @@ def load_odom(dataset_path: str, robot_name: str) -> Tuple[OdometryData, Odometr
     _, _, _, est_data = ConstellationDataLoaderSLAM.load_sensor_streams(dataset_path, robot_name, False, False,
                                                                         skip_images=True)
     calibration = ConstellationDataLoaderSLAM.get_calibration(dataset_path, robot_name)
-    est_data.apply_transformation_right_side(calibration.T_O_to_OPT @ calibration.T_OPT_to_GTF)
+    est_data.apply_transformation_right_side(calibration.T_O_to_OPT @ calibration.T_OPT_to_FLU)
 
     recorded_data = OdometryData.from_ros2_bag(Path(dataset_path) / 'data' / robot_name, '/' + robot_name + '/odom',
                                                CoordinateFrame.FLU)
@@ -38,9 +34,13 @@ def load_odom(dataset_path: str, robot_name: str) -> Tuple[OdometryData, Odometr
 def main():
     robot_names = ["Go2", "Thunderstrike"]
     dataset_version = "V1.3"
-    dataset_path = str(Path('/media') / getpass.getuser() / 'T73' / 'Constellation_Dataset' / dataset_version)
-    gnss_list, origin = load_gnss_ROMAN(dataset_version, robot_names)
-    gt_data_list: list[OdometryData] = gnss_to_gt_data_ROMAN(gnss_list, origin)
+    data_dir = Path('/media') / getpass.getuser() / 'T73'
+    dataset_path = str(ConstellationDataLoaderSLAM.get_path(dataset_version, data_dir))
+    gt_data_list: list[PathData] = DataLoaderSLAM.load_ground_truth("constellation", dataset_version, data_dir,
+                                                                    robot_names)
+
+    # GNSS tracks and their ENU origin, only to place the satellite imagery
+    gnss_list, origin = ConstellationDataLoaderSLAM._load_gnss_and_origin(dataset_path, robot_names)
 
     for robot_name, gnss, gt_data in zip(robot_names, gnss_list, gt_data_list):
         print("\n=== Processing results for robot:", robot_name)

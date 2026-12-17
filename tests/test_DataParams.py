@@ -15,7 +15,7 @@ class TestDataParamsLoaders(unittest.TestCase):
     def _data_params(self, **kwargs: Any) -> DataParams:
         """ A DataParams with sentinel streams and a minimal calibration; kwargs override any field. """
         calibration = SensorCalibration(_camera=CameraData.from_K_mono('camera', 2, 3, [1, 0, 1, 0, 1, 1, 0, 0, 1], [0] * 4),
-                                        T_OPT_to_GTF=np.eye(4))
+                                        T_OPT_to_FLU=np.eye(4))
         fields: dict = {'_img_data': sentinel.img, '_depth_data': sentinel.depth, '_pose_data': sentinel.pose,
                         'calibration': calibration}
         fields.update(kwargs)

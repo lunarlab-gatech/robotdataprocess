@@ -1,4 +1,5 @@
 import copy
+import getpass
 import itertools
 from multiprocessing import Pool
 import numpy as np
@@ -12,8 +13,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 sys.path.insert(0, str(Path(__file__).parent))
 from robotdataprocess import LoopClosureFilterMode
 from robotdataprocess.data_types.SLAMData import SLAMData
+from robotdataprocess.eval.GroundTruthLoader import GroundTruthLoader
 from robotdataprocess.eval.SLAMEvaluator import SLAMEvaluator
-from results_ROMAN import load_gt_data_ROMAN
 
 def _calculate_merged_ate_star(task: Dict[str, Any]):
     """
@@ -130,7 +131,8 @@ def main():
     trans_err_in_target = 1.0
     rot_err_in_target = 5.0
 
-    gt_dict = dict(zip(robot_pair, load_gt_data_ROMAN(dataset_seq, robot_pair)))
+    load_gt_data = GroundTruthLoader({dataset_seq: dataset_prefix}, Path('/media') / getpass.getuser() / 'T73')
+    gt_dict = dict(zip(robot_pair, load_gt_data(dataset_seq, robot_pair)))
     ate_threshold_m: float = SLAMEvaluator.compute_failure_threshold(list(gt_dict.values()), failure_extent_fraction)
     print(f"Failure threshold for {robot_pair}: {ate_threshold_m:.2f} m")
 
@@ -150,7 +152,7 @@ def main():
             swept_system_params = apply_overrides(base_system_params, overrides)
             slam_data = build_swept_slam_data(roman_root, swept_system_params, robot_pair, critical_invocation_params)
             tasks.append({
-                "args": (slam_data, load_gt_data_ROMAN),
+                "args": (slam_data, load_gt_data),
                 "slam_data": slam_data,
                 "method": method,
                 "base_config": base_config,

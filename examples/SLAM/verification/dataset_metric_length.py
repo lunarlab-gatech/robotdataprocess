@@ -1,5 +1,7 @@
+import getpass
 import numpy as np
 from pathlib import Path
+from robotdataprocess.data_loading.DataLoaderSLAM import DataLoaderSLAM
 from robotdataprocess.utils.math_utils import max_pairwise_distance
 import sys
 from typing import Dict, List
@@ -18,11 +20,13 @@ def main():
     robot_groups = results_MG._make_airmuseum_groups(mode) + results_MG._make_hercules_groups(mode) \
                    + results_MG._make_kimera_multi_groups(mode)
     failure_fraction = 0.10
+    data_dir = Path('/media') / getpass.getuser() / 'T73'
 
     extents_by_dataset: Dict[str, List[float]] = {}
     print(f"{'Dataset':<14}{'Sequence':<34}{'Label':<20}{'Max Distance (m)':>18}")
     for group in robot_groups:
-        gt_data_lst = results_MG._LOAD_GT_DATA_BY_DATASET_NAME[group.dataset_name](group.dataset_seq, list(group.robots))
+        gt_data_lst = DataLoaderSLAM.load_ground_truth(group.dataset_name, group.dataset_seq, data_dir,
+                                                       list(group.robots))
         points: np.ndarray = np.concatenate([gt.positions.astype(float) for gt in gt_data_lst], axis=0)
         extent: float = max_pairwise_distance(points)
         extents_by_dataset.setdefault(group.dataset_name, []).append(extent)

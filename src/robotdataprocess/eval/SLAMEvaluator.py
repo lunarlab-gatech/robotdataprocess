@@ -150,7 +150,7 @@ class SLAMEvaluator:
     # ============================= Computation ===============================
     # =========================================================================
     @staticmethod
-    def align_merged_trajectories(robot_names: List[str], est_data_lst: List[OdometryData], gt_data_lst: List[OdometryData]
+    def align_merged_trajectories(robot_names: List[str], est_data_lst: List[OdometryData], gt_data_lst: List[PathData]
                                   ) -> Tuple[PathData, PathData, List[PathData], List[PathData]]:
         """
         Merges and rigidly aligns per-robot estimated/ground-truth trajectories for a group of
@@ -183,7 +183,7 @@ class SLAMEvaluator:
         
     @staticmethod
     def calculate_merged_ate(slam_data: SLAMData,
-                            load_gt_data_fn: Callable[[str, List[str]], List[OdometryData]],
+                            load_gt_data_fn: Callable[[str, List[str]], List[PathData]],
                             rpe_delta: float = 5.0, rpe_delta_unit: Unit = Unit.meters) -> SLAMResult:
         """
         Compute the merged RMS ATE for a group of robots after ROMAN offline RPGO.
@@ -198,7 +198,7 @@ class SLAMEvaluator:
 
         Args:
             slam_data: The loaded data for this run/robot group.
-            load_gt_data_fn: Callable ``(dataset_seq, robot_names) -> List[OdometryData]``,
+            load_gt_data_fn: Callable ``(dataset_seq, robot_names) -> List[PathData]``,
                 dataset-specific.
             rpe_delta: Step size between the pose pairs used for all RPE calculations in
                 this function (first-stage, merged, and per-robot). Does not affect ATE.
@@ -211,7 +211,7 @@ class SLAMEvaluator:
         """
         robot_names = slam_data.robot_names
         est_data_lst: List[OdometryData] = slam_data.estimated_trajectories
-        gt_data_lst: List[OdometryData] = load_gt_data_fn(slam_data.system_params.dataset_version, robot_names)
+        gt_data_lst: List[PathData] = load_gt_data_fn(slam_data.system_params.dataset_version, robot_names)
 
         # Calculate first-stage (pre-optimize) metrics, when those trajectories were available
         first_stage_metrics = None
@@ -570,7 +570,7 @@ class SLAMEvaluator:
 
     @staticmethod
     def save_merged_ate_figures(slam_data: SLAMData, result: SLAMResult, method: str, label: str,
-                                load_gt_data_fn: Callable[[str, List[str]], List[OdometryData]],
+                                load_gt_data_fn: Callable[[str, List[str]], List[PathData]],
                                 base_dir: Path, viz_config: RobotGroupViz) -> None:
         """
         Generate and save the 2D trajectory and LC-overlay PDFs for one run/group -- the
@@ -582,7 +582,7 @@ class SLAMEvaluator:
             result: This run/group's :meth:`calculate_merged_ate` output, holding the aligned trajectories.
             method: Run name, used for figure/file naming only.
             label: This group's column/figure-filename label (``RobotGroup.label``).
-            load_gt_data_fn: Callable ``(dataset_seq, robot_names) -> List[OdometryData]``,
+            load_gt_data_fn: Callable ``(dataset_seq, robot_names) -> List[PathData]``,
                 dataset-specific. Its full (uncropped) GT is used for the LC error overlay.
             base_dir: Directory under which ``traj/`` and ``<LoopClosureFilterMode.name>/traj_lc/``
                 outputs are saved -- the same one :meth:`run_evaluation` uses for this group's
@@ -590,7 +590,7 @@ class SLAMEvaluator:
             viz_config: This group's background-image config.
         """
         robot_names = slam_data.robot_names
-        gt_data_lst: List[OdometryData] = load_gt_data_fn(slam_data.system_params.dataset_version, robot_names)
+        gt_data_lst: List[PathData] = load_gt_data_fn(slam_data.system_params.dataset_version, robot_names)
         est_data_align_list: List[PathData] = result.est_align_list
         gt_data_align_list: List[PathData] = result.gt_align_list
 
@@ -654,7 +654,7 @@ class SLAMEvaluator:
 
     @staticmethod
     def _save_all_methods_traj_figure(run_names: List[str], results_by_run: Dict[str, SLAMResult],
-                                      gt_data_lst: List[OdometryData], label: str, viz_config: RobotGroupViz,
+                                      gt_data_lst: List[PathData], label: str, viz_config: RobotGroupViz,
                                       run_to_color: Dict[str, str], run_display_names: Dict[str, str],
                                       save_dir: Path, clean_style: bool = False) -> None:
         """
@@ -1445,7 +1445,7 @@ class SLAMEvaluator:
                         robot_groups: List[RobotGroup],
                         critical_invocation_params: Dict[str, Any],
                         figures_base_dir: Path,
-                        load_gt_data_fn: Callable[[str, List[str]], List[OdometryData]],
+                        load_gt_data_fn: Callable[[str, List[str]], List[PathData]],
                         *, failure_extent_fraction: float, rot_threshold_deg: float = 10.0,
                         figure_output_level: FigureOutputLevel = FigureOutputLevel.EVERY) -> None:
         """
@@ -1475,7 +1475,7 @@ class SLAMEvaluator:
             robot_groups: Explicit list of ``RobotGroup`` to evaluate.
             critical_invocation_params: Other data-affecting args from the original run invocation.
             figures_base_dir: Directory under which ``<output_dir>/`` outputs are saved.
-            load_gt_data_fn: Callable ``(dataset_seq, robot_names) -> List[OdometryData]``, dataset-specific.
+            load_gt_data_fn: Callable ``(dataset_seq, robot_names) -> List[PathData]``, dataset-specific.
             failure_extent_fraction: Each group's RMS ATE failure threshold is this fraction of its
                 ground-truth extent (see :meth:`compute_failure_threshold`). That threshold is the
                 red-highlight cutoff for the group's ATE cells, and the RMS ATE above which the group
@@ -1579,7 +1579,7 @@ class SLAMEvaluator:
         run_to_color: Dict[str, str] = {method.name: method.color for method in methods}
         ate_threshold_by_col: Dict[str, float] = {}
         for group in robot_groups:
-            gt_data_lst: List[OdometryData] = load_gt_data_fn(group.dataset_seq, list(group.robots))
+            gt_data_lst: List[PathData] = load_gt_data_fn(group.dataset_seq, list(group.robots))
             ate_threshold_by_col[group.label] = SLAMEvaluator.compute_failure_threshold(gt_data_lst, failure_extent_fraction)
             for clean_style, dir_name in ((False, 'all_methods'), (True, 'all_methods_clean')):
                 SLAMEvaluator._save_all_methods_traj_figure(run_names, {run: results[run][group.label] for run in run_names},

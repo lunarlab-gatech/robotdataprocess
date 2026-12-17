@@ -3,6 +3,7 @@ import getpass
 import numpy as np
 from pathlib import Path
 from robotdataprocess import CoordinateFrame, ImageDataOnDisk, ImuData, OdometryData
+from robotdataprocess.data_loading.DataLoaderSLAM import DataLoaderSLAM
 from robotdataprocess.utils.conversion_utils import dec_arr_to_float_arr
 import sys
 import tqdm
@@ -52,7 +53,8 @@ def main():
     robots = ["acl_jackal", "sparkal1", "sparkal2"]  # acl_jackal is a control with 0 s VIO/GT offset
 
     rows = []
-    gt_by_robot = dict(zip(robots, results_ROMAN.load_gt_data_ROMAN(dataset_seq, robots)))
+    gt_by_robot = dict(zip(robots, DataLoaderSLAM.load_ground_truth(results_ROMAN.DATASET_NAME, dataset_seq,
+                                                                    Path('/media') / user / 'T73', robots)))
     for robot in robots:
         raw_bag: Path = data_dir / dataset_seq / ('12_07_' + robot + '.bag')
         vio = OdometryData.from_ros1_bag(data_dir / dataset_seq / 'Kimera-VIO-Odom' / (robot + '.bag'),

@@ -14,6 +14,7 @@ import math
 from ..utils.math_utils import (interpolate_poses, interpolate_positions, inverse_rotation, transform_to_xyz_quat,
                                 xyz_quat_to_transform)
 from ..utils.PathDataAlignResult import PathDataAlignResult, PoseRelationErrors, TrajErrorStatistics
+from ..utils.vicon_utils import read_vicon_capture_times
 from ..utils.VideoGenerator import VideoGenerator
 from ..utils import visualization_utils
 import matplotlib.colors as mcolors
@@ -563,9 +564,13 @@ class PathData(SequentialData):
     def from_csv(cls, csv_path: Union[Path, str], frame_id: str, frame: CoordinateFrame,
                  header_included: bool, column_to_data: Union[List[int], None] = None,
                  separator: Union[str, None] = None, filter: Union[Tuple[str, str], None] = None,
-                 ts_in_ns: bool = False, reorder_data: bool = False):
+                 ts_in_ns: bool = False, reorder_data: bool = False, skip_rows: int = 0,
+                 positions_in_mm: bool = False, rotation_as_rotvec: bool = False, skip_blank_rows: bool = False,
+                 frame_rate: Optional[Decimal] = None, start_time: Optional[Decimal] = None,
+                 end_time: Optional[Decimal] = None) -> PathData:
         """
-        Creates a class structure from a csv file.
+        Creates a class structure from a csv file. Every option after reorder_data defaults to the plain format: a
+        timestamp in seconds, a position in metres and a quaternion per row.
 
         Args:
             csv_path (Path | str): Path to the CSV file.
@@ -575,7 +580,8 @@ class PathData(SequentialData):
             column_to_data (list[int]): Tells the algorithms which columns in the csv contain which
                 of the following data: ['timestamp', 'x', 'y', 'z', 'qw', 'qx', 'qy', 'qz']. Thus,
                 index 0 of column_to_data should be the column that timestamp data is found in the
-                csv file. Set to None to use [0,1,2,3,4,5,6,7].
+                csv file. With rotation_as_rotvec it has seven entries instead, for ['timestamp', 'x', 'y', 'z',
+                'rx', 'ry', 'rz']. Set to None to use the columns in that order.
             separator (str | None): The separator used in the csv file. If None, will use a comma by default.
             filter: A tuple of (column_name, value), where only rows with column_name == value will be kept. If
                 csv file has no headers, then `column_name` should be the index of the column as a string.
@@ -583,26 +589,48 @@ class PathData(SequentialData):
                 assumes timestamps are already in seconds.
             reorder_data (bool): If True, reorders the data to be in order of timestamps. If False,
                 assumes data is already ordered by timestamp.
+            skip_rows (int): Lines dropped from the top of the file before the header (if any) is read.
+            positions_in_mm (bool): If True, positions are in millimetres and are converted to metres.
+            rotation_as_rotvec (bool): If True, orientations are rotation vectors (axis times angle, in radians)
+                instead of quaternions; vectors longer than pi are equally valid.
+            skip_blank_rows (bool): If True, rows with an empty position or orientation field are dropped; otherwise
+                they are kept with NaN values.
+            frame_rate (Decimal | None): Only for files whose timestamp column holds frame numbers instead of times:
+                the frames per second. Requires start_time.
+            start_time (Decimal | None): Only with frame_rate: the time (s) of frame 0, so a frame's time is
+                start_time + frame / frame_rate.
+            end_time (Decimal | None): Optional, only with frame_rate: when the last frame was captured; the file's
+                last frame (blank or not) must be within one frame period of it, which catches a mismatched file.
 
         Returns:
             PathData: Instance of this class.
+        Raises:
+            ValueError: If column_to_data has the wrong length for the rotation format, frame_rate and start_time
+                are not given together, frame numbers are combined with ts_in_ns, or the last frame is not at
+                end_time.
         """
 
-        # If column_to_data is None, assume default
+        # Check the frame-number options come together and that the columns match the rotation format
+        if (frame_rate is None) != (start_time is None) or (end_time is not None and frame_rate is None):
+            raise ValueError("Frame numbers need both frame_rate and start_time (end_time is optional).")
+        if frame_rate is not None and ts_in_ns:
+            raise ValueError("Frame numbers are not timestamps, so ts_in_ns cannot apply to them.")
+        rotation_columns: List[str] = ['rx', 'ry', 'rz'] if rotation_as_rotvec else ['qw', 'qx', 'qy', 'qz']
+        desired_data: List[str] = ['timestamp', 'x', 'y', 'z'] + rotation_columns
         if column_to_data is None:
-            column_to_data = [0,1,2,3,4,5,6,7]
-        else:
-            # Check column_to_data values are valid
-            assert np.all(np.array(column_to_data) >= 0)
-            assert len(column_to_data) == 8
+            column_to_data = list(range(len(desired_data)))
+        elif len(column_to_data) != len(desired_data):
+            raise ValueError(f"column_to_data needs {len(desired_data)} entries for {desired_data}, "
+                             f"not {len(column_to_data)}.")
+        assert np.all(np.array(column_to_data) >= 0)
 
         # Read the csv file
         header = 0 if header_included else None
-        df1 = pd.read_csv(str(csv_path), header=header, index_col=False, sep=separator, engine='python')
+        df1 = pd.read_csv(str(csv_path), header=header, index_col=False, sep=separator, engine='python',
+                          skiprows=skip_rows)
 
         # Rename columns to standard names
         rename_dict = {}
-        desired_data = ['timestamp', 'x', 'y', 'z', 'qw', 'qx', 'qy', 'qz']
         for j, ind in enumerate(column_to_data):
             rename_dict[df1.columns[ind]] = desired_data[j]
         df1 = df1.rename(columns=rename_dict)
@@ -611,16 +639,34 @@ class PathData(SequentialData):
         if filter is not None:
             df1 = df1[df1[filter[0]] == filter[1]]
 
+        # Check the last frame (tracked or not) against end_time, then drop rows without a pose if asked
+        if end_time is not None:
+            last_time: Decimal = start_time + Decimal(str(df1['timestamp'].iloc[-1])) / frame_rate
+            if abs(last_time - end_time) > 1 / frame_rate:
+                raise ValueError(f"{csv_path}'s last frame is at {last_time} s, not within one frame of end_time "
+                                 f"{end_time} s.")
+        if skip_blank_rows:
+            df1 = df1.dropna(subset=desired_data[1:])
+
         # Convert columns to NDArray[Decimal]
         timestamps_np = np.array([Decimal(str(ts)) for ts in df1['timestamp']], dtype=object)
         positions_np = np.array([[Decimal(str(x)), Decimal(str(y)), Decimal(str(z))]
                                  for x, y, z in zip(df1['x'], df1['y'], df1['z'])], dtype=object)
-        orientations_np = np.array([[Decimal(str(qx)), Decimal(str(qy)), Decimal(str(qz)), Decimal(str(qw))]
-                                    for qx, qy, qz, qw in zip(df1['qx'], df1['qy'], df1['qz'], df1['qw'])], dtype=object)
+        if rotation_as_rotvec:
+            quats: np.ndarray = R.from_rotvec(df1[rotation_columns].to_numpy(dtype=float)).as_quat()
+            orientations_np = np.array([[Decimal(str(v)) for v in q] for q in quats], dtype=object)
+        else:
+            orientations_np = np.array([[Decimal(str(qx)), Decimal(str(qy)), Decimal(str(qz)), Decimal(str(qw))]
+                                        for qx, qy, qz, qw in zip(df1['qx'], df1['qy'], df1['qz'], df1['qw'])],
+                                       dtype=object)
 
-        # If timestamps are in ns, convert to s
+        # Convert frame numbers or ns to seconds, and mm to m
+        if frame_rate is not None:
+            timestamps_np = start_time + timestamps_np / frame_rate
         if ts_in_ns:
             timestamps_np = timestamps_np / Decimal('1e9')
+        if positions_in_mm:
+            positions_np = positions_np / Decimal(1000)
 
         # Reorder the data if needed
         if reorder_data:
@@ -632,6 +678,40 @@ class PathData(SequentialData):
 
         # Create a PathData instance
         return PathData(frame_id, timestamps_np, positions_np, orientations_np, frame)
+
+    @classmethod
+    def from_vicon_tracker_csv(cls, csv_path: Union[Path, str], xcp_path: Union[Path, str], frame_id: str,
+                               frame: CoordinateFrame, utc_offset_h: int) -> PathData:
+        """
+        Creates a class structure from one object's Vicon Tracker CSV export, timed by its capture's .xcp file. The
+        export is expected in Tracker's defaults: FrameIndex timestamps (frame, sub frame) and the object's Global
+        Angle as rotation vectors in radians (Tracker's helical format; unwrapped vectors longer than pi are
+        expected) followed by its position in mm. Its second line is the frame rate, and frames where the object was
+        not tracked are blank and dropped.
+
+        Args:
+            csv_path (Path | str): Path to the CSV export.
+            xcp_path (Path | str): Path to the same capture's .xcp, for its start and end times (see
+                read_vicon_capture_times).
+            frame_id (str): The frame that this path is relative to.
+            frame (CoordinateFrame): The coordinate system convention of this data.
+            utc_offset_h (int): The VICON PC's standard-time UTC offset in hours (e.g. -5 for EST).
+        Returns:
+            PathData: Instance of this class.
+        Raises:
+            ValueError: If the export's column or unit lines are not Tracker's defaults for one object, or its last
+                frame does not match the .xcp's end time.
+        """
+        with open(csv_path, encoding='utf-8-sig') as f:
+            header_lines: List[str] = [f.readline().strip() for _ in range(5)]
+        if header_lines[3:] != ["Frame,Sub Frame,RX,RY,RZ,TX,TY,TZ", ",,rad,rad,rad,mm,mm,mm"]:
+            raise ValueError(f"{csv_path} is not a Vicon Tracker export of one object's rotation vector (rad) and "
+                             f"position (mm): its column and unit lines are {header_lines[3:]}.")
+        start_time, end_time = read_vicon_capture_times(xcp_path, utc_offset_h)
+        return cls.from_csv(csv_path, frame_id, frame, header_included=False, column_to_data=[0, 5, 6, 7, 2, 3, 4],
+                            skip_rows=5, positions_in_mm=True, rotation_as_rotvec=True, skip_blank_rows=True,
+                            frame_rate=Decimal(header_lines[1].split(',')[0]), start_time=start_time,
+                            end_time=end_time)
 
     @classmethod
     def from_txt(cls, file_path: Union[Path, str], frame_id: str, frame: CoordinateFrame,

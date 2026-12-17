@@ -1,21 +1,23 @@
+import getpass
 import numpy as np
 from pathlib import Path
+from robotdataprocess.data_loading.ConstellationDataLoaderSLAM import ConstellationDataLoaderSLAM
+from robotdataprocess.data_loading.DataLoaderSLAM import DataLoaderSLAM
 from robotdataprocess.data_types.PathData import PathData
 from robotdataprocess.utils.conversion_utils import dec_arr_to_float_arr
 from robotdataprocess.utils.visualization_utils import download_satellite_image
-import sys
 import tempfile
-
-sys.path.insert(0, str(Path(__file__).parent.parent / 'results'))
-from results_ROMAN import gnss_to_gt_data_ROMAN, load_gnss_ROMAN
 
 def main():
     """
     Loads the dog and drone GNSS tracks from the Constellation dataset, as MeronomyGraph's Constellation dataloader
     reads them, in the ENU frame its ground truth shares, and plots them in 2D over Esri satellite imagery and in 3D.
     """
-    gnss_list, origin = load_gnss_ROMAN('V1.0', ['Go2', 'Thunderstrike'])
-    dog_path, drone_path = gnss_to_gt_data_ROMAN(gnss_list, origin)
+    data_dir = Path('/media') / getpass.getuser() / 'T73'
+    robot_names = ['Go2', 'Thunderstrike']
+    dog_path, drone_path = DataLoaderSLAM.load_ground_truth("constellation", 'V1.0', data_dir, robot_names)
+    gnss_list, origin = ConstellationDataLoaderSLAM._load_gnss_and_origin(
+        str(ConstellationDataLoaderSLAM.get_path('V1.0', data_dir)), robot_names)
 
     all_lat_lon = np.concatenate([dec_arr_to_float_arr(gnss.lat_lon_alt[:, :2]) for gnss in gnss_list])
     with tempfile.TemporaryDirectory() as tmp_dir:
