@@ -22,3 +22,8 @@ $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recomme
     texlive-fonts-recommended \
     texlive-latex-base \
     texlive-latex-extra
+
+# cv_bridge for the ROS2 image publisher, only where ROS2 Humble is installed (its apt repository comes with it)
+if [ -d /opt/ros/humble ]; then
+    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ros-humble-cv-bridge
+fi
