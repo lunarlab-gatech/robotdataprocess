@@ -1388,8 +1388,8 @@ class PathData(SequentialData):
     def to_kimera_multi_gt_csv(self, csv_path: Union[Path, str]):
         """
         Writes the path in robotdatapy's Kimera-Multi ground-truth csv layout, overwriting any existing file: a
-        ``#timestamp_kf,x,y,z,qx,qy,qz,qw`` header, then per timestamp ``int(t/1e-9)``, the position and the
-        quaternion in w, x, y, z order (despite the header), each row read through ``position``/``orientation``
+        ``#timestamp_kf,x,y,z,qw,qx,qy,qz`` header, then per timestamp ``int(t/1e-9)``, the position and the
+        quaternion in w, x, y, z order, each row read through ``position``/``orientation``
         with this object's lookup params and floats written as Python ``repr``.
 
         Args:
@@ -1398,7 +1398,7 @@ class PathData(SequentialData):
             NoDataNearTimeException: If a lookup at a stored timestamp is out of tolerance.
             ValueError: If interpolating on duplicate timestamps.
         """
-        rows: List[list] = [['#timestamp_kf', 'x', 'y', 'z', 'qx', 'qy', 'qz', 'qw']]
+        rows: List[list] = [['#timestamp_kf', 'x', 'y', 'z', 'qw', 'qx', 'qy', 'qz']]
         for t in self._get_float_array('timestamps'):
             position = self.position(t)
             orientation = self.orientation(t)

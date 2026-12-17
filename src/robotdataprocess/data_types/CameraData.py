@@ -1,27 +1,26 @@
 from __future__ import annotations
 
-from .Data import ROSMsgLibType
-from .SequentialData.SequentialData import SequentialData
 import cv2
+from .Data import ROSMsgLibType
 import decimal
 from decimal import Decimal
 from enum import Enum
-from ..utils.ModuleImporter import ModuleImporter
-import matplotlib.pyplot as plt
+from .ImageData.ImageData import ImageData
 from matplotlib.lines import Line2D
+import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 import numpy as np
 from numpy.typing import NDArray
 from pathlib import Path
-import re
 from ..ros.Ros2BagWrapper import Ros2BagWrapper
 from rosbags.rosbag1 import Reader as Reader1
 from rosbags.rosbag2 import Reader as Reader2
 from rosbags.typesys import Stores, get_typestore
+from .SequentialData.SequentialData import SequentialData
 from typeguard import typechecked
 from typing import Any, Callable, List, Optional, Tuple, Type, Union
+from ..utils.ModuleImporter import ModuleImporter
 import yaml
-from .ImageData.ImageData import ImageData
 
 
 @typechecked
@@ -730,9 +729,6 @@ class CameraData(SequentialData):
             NotImplementedError: If the distortion model in the message is not
                 supported.
         """
-        if camera_model is None:
-            camera_model = CameraData.CameraModel.PINHOLE
-
         with reader_cls(Path(bag_path)) as reader:
             conns = [c for c in reader.connections if c.topic == camera_info_topic]
             if not conns:
@@ -749,20 +745,37 @@ class CameraData(SequentialData):
                 raise ValueError(
                     f"No messages found on topic {camera_info_topic!r} in bag {bag_path}.")
 
-            K_field, D_field, R_field, P_field = matrix_field_names
-            frame_id = msg.header.frame_id
-            width = int(msg.width)
-            height = int(msg.height)
-            distortion_model = CameraData.DistortionModel.from_ros_str(msg.distortion_model)
-            K = np.array(getattr(msg, K_field), dtype=np.float64).reshape(3, 3)
-            D = np.array(getattr(msg, D_field), dtype=np.float64).flatten()
-            R = np.array(getattr(msg, R_field), dtype=np.float64).reshape(3, 3)
-            P = np.array(getattr(msg, P_field), dtype=np.float64).reshape(3, 4)
+        return cls.from_camera_info_msg(msg, camera_model, timeshift_cam_imu, matrix_field_names)
 
-        return cls(frame_id=frame_id, width=width, height=height,
-                   distortion_model=distortion_model, camera_model=camera_model,
-                   timeshift_cam_imu=timeshift_cam_imu,
-                   K=K, D=D, R=R, P=P)
+    @classmethod
+    def from_camera_info_msg(cls, msg: Any, camera_model: Union[CameraData.CameraModel, None] = None,
+                             timeshift_cam_imu: float = 0.0,
+                             matrix_field_names: Tuple[str, str, str, str] = ('k', 'd', 'r', 'p')) -> CameraData:
+        """
+        Creates a CameraData instance from one ``sensor_msgs/CameraInfo`` message (rclpy, rospy or rosbags).
+
+        Args:
+            msg: The CameraInfo message.
+            camera_model: The camera projection model. Defaults to ``CameraModel.PINHOLE``.
+            timeshift_cam_imu: Time offset between camera and IMU clocks, in seconds, such that
+                ``t_imu = t_cam + timeshift_cam_imu``.
+            matrix_field_names: Message field names of ``(K, D, R, P)``: lowercase in ROS2, uppercase in ROS1.
+        Returns:
+            CameraData: Instance populated with the message's calibration.
+        Raises:
+            NotImplementedError: If the distortion model in the message is not supported.
+        """
+        if camera_model is None:
+            camera_model = CameraData.CameraModel.PINHOLE
+
+        K_field, D_field, R_field, P_field = matrix_field_names
+        return cls(frame_id=msg.header.frame_id, width=int(msg.width), height=int(msg.height),
+                   distortion_model=CameraData.DistortionModel.from_ros_str(msg.distortion_model),
+                   camera_model=camera_model, timeshift_cam_imu=timeshift_cam_imu,
+                   K=np.array(getattr(msg, K_field), dtype=np.float64).reshape(3, 3),
+                   D=np.array(getattr(msg, D_field), dtype=np.float64).flatten(),
+                   R=np.array(getattr(msg, R_field), dtype=np.float64).reshape(3, 3),
+                   P=np.array(getattr(msg, P_field), dtype=np.float64).reshape(3, 4))
 
     # =========================================================================
     # ============================ Visualization ==============================

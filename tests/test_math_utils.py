@@ -3,9 +3,11 @@ import numpy as np
 import os
 from robotdataprocess import NoDataNearTimeException
 from robotdataprocess.utils import math_utils
+from rosbags.typesys import get_typestore, Stores
 from scipy.spatial import ConvexHull, QhullError
 from scipy.spatial.transform import Rotation as R
 from scipy.spatial.transform import Slerp
+from types import SimpleNamespace
 import unittest
 
 # Robotdatapy-generated golden inputs/outputs (robotdatapy 1.0.3, numpy 1.24.4, scipy 1.13.1)
@@ -465,3 +467,50 @@ class TestCorrectClock(unittest.TestCase):
     def test_stamps_and_receive_times_must_pair_up(self):
         with self.assertRaisesRegex(ValueError, r"^3 stamps but 2 receive times\.$"):
             math_utils.correct_clock(self.dec(['1', '2', '3']), self.dec(['1', '2']), 0.2)
+
+
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
+class TestPoseMsgConversions(unittest.TestCase):
+
+    def _poses(self, xyz: list, quat: list) -> dict:
+        """ The same pose as a ROS2-deserialized geometry_msgs/Pose and as a plain object with its fields. """
+        types = get_typestore(Stores.ROS2_HUMBLE).types
+        ros2 = types['geometry_msgs/msg/Pose'](
+            position=types['geometry_msgs/msg/Point'](x=xyz[0], y=xyz[1], z=xyz[2]),
+            orientation=types['geometry_msgs/msg/Quaternion'](x=quat[0], y=quat[1], z=quat[2], w=quat[3]))
+        plain = SimpleNamespace(position=SimpleNamespace(x=xyz[0], y=xyz[1], z=xyz[2]),
+                                orientation=SimpleNamespace(x=quat[0], y=quat[1], z=quat[2], w=quat[3]))
+        return {'ros2': ros2, 'plain': plain}
+
+    def test_xyz_quat_as_floats(self):
+        """ Position (3,) and xyzw quaternion (4,), each field in its own slot, as float64. """
+        for kind, pose in self._poses([1.5, -2.25, 3.0], [0.1, 0.2, 0.3, 0.9]).items():
+            with self.subTest(kind=kind):
+                xyz, quat = math_utils.pose_msg_to_xyz_quat(pose)
+                self.assertEqual((xyz.dtype, quat.dtype), (np.float64, np.float64))
+                np.testing.assert_array_equal(xyz, [1.5, -2.25, 3.0])
+                np.testing.assert_array_equal(quat, [0.1, 0.2, 0.3, 0.9])
+
+    def test_xyz_quat_as_exact_decimals(self):
+        """ With as_decimal, each field is Decimal(float) exactly, as OdometryData stores it, not Decimal(str). """
+        for kind, pose in self._poses([1.5, -2.25, 3.0], [0.1, 0.2, 0.3, 0.9]).items():
+            with self.subTest(kind=kind):
+                xyz, quat = math_utils.pose_msg_to_xyz_quat(pose, as_decimal=True)
+                self.assertEqual((xyz.dtype, quat.dtype), (object, object))
+                self.assertEqual(list(xyz), [Decimal(1.5), Decimal(-2.25), Decimal(3.0)])
+                self.assertEqual(list(quat), [Decimal(0.1), Decimal(0.2), Decimal(0.3), Decimal(0.9)])
+                self.assertNotEqual(quat[0], Decimal('0.1'))
+
+    def test_transform(self):
+        """ A 90 degree yaw with a translation, and the non-unit quaternion xyz_quat_to_transform normalizes. """
+        half: float = np.sqrt(0.5)
+        yaw_golden = np.array([[0.0, -1.0, 0.0, 1.5], [1.0, 0.0, 0.0, -2.25], [0.0, 0.0, 1.0, 3.0], [0.0, 0.0, 0.0, 1.0]])
+        for kind, pose in self._poses([1.5, -2.25, 3.0], [0.0, 0.0, half, half]).items():
+            with self.subTest(kind=kind, pose='yaw'):
+                T = math_utils.pose_msg_to_transform(pose)
+                self.assertEqual((T.shape, T.dtype), ((4, 4), np.float64))
+                np.testing.assert_allclose(T, yaw_golden, atol=1e-15)
+        for kind, pose in self._poses([1.5, -2.25, 0.125], [0.1, 0.2, 0.3, 0.9]).items():
+            with self.subTest(kind=kind, pose='non-unit'):
+                np.testing.assert_array_equal(math_utils.pose_msg_to_transform(pose),
+                                              math_utils.xyz_quat_to_transform([1.5, -2.25, 0.125], [0.1, 0.2, 0.3, 0.9]))

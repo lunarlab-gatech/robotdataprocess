@@ -1,7 +1,10 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 import re
-from typing import Optional
+from typing import Any, Optional
+
+NS_PER_SEC: int = 10**9
+
 
 def iso8601_utc_to_decimal(time_str: str) -> Decimal:
     """
@@ -22,3 +25,33 @@ def iso8601_utc_to_decimal(time_str: str) -> Decimal:
     whole_seconds: int = int(datetime.strptime(match.group(1), '%Y-%m-%dT%H:%M:%S')
                              .replace(tzinfo=timezone.utc).timestamp())
     return Decimal(whole_seconds) + Decimal(match.group(2) or '0')
+
+
+def ros_stamp_to_ns(stamp: Any) -> int:
+    """
+    Converts a ROS ``builtin_interfaces/Time`` stamp (rclpy, rospy or rosbags) to exact integer nanoseconds.
+
+    Args:
+        stamp: An object with integer ``sec`` and ``nanosec`` fields.
+    Returns:
+        int: Nanoseconds since the stamp's epoch.
+    Raises:
+        ValueError: If ``nanosec`` is outside [0, 1e9).
+    """
+    if not 0 <= stamp.nanosec < NS_PER_SEC:
+        raise ValueError(f"Stamp nanosec {stamp.nanosec} is outside [0, {NS_PER_SEC}).")
+    return int(stamp.sec) * NS_PER_SEC + int(stamp.nanosec)
+
+
+def ros_stamp_to_sec(stamp: Any) -> float:
+    """
+    Converts a ROS ``builtin_interfaces/Time`` stamp to the float seconds nearest its exact time.
+
+    Args:
+        stamp: An object with integer ``sec`` and ``nanosec`` fields.
+    Returns:
+        float: Seconds since the stamp's epoch, correctly rounded.
+    Raises:
+        ValueError: If ``nanosec`` is outside [0, 1e9).
+    """
+    return ros_stamp_to_ns(stamp) / NS_PER_SEC

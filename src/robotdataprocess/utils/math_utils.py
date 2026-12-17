@@ -8,7 +8,7 @@ from scipy.spatial import ConvexHull
 from scipy.spatial.distance import pdist
 from scipy.spatial.transform import Rotation as R
 from scipy.spatial.transform import Slerp
-from typing import Optional, Sequence, Tuple, Union
+from typing import Any, Optional, Sequence, Tuple, Union
 
 
 def max_pairwise_distance(points: np.ndarray) -> float:
@@ -297,6 +297,36 @@ def xyz_quat_to_transform(xyz: Union[np.ndarray, Sequence[float]], quat: Union[n
     T[:3, :3] = R.from_quat(np.array(quat)).as_matrix()
     T[:3, 3] = np.array(xyz).reshape(-1)
     return T
+
+
+def pose_msg_to_xyz_quat(pose: Any, as_decimal: bool = False) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Reads a ROS ``geometry_msgs/Pose`` (rclpy, rospy or rosbags) into its position and xyzw quaternion.
+
+    Args:
+        pose: An object with ``position.x/y/z`` and ``orientation.x/y/z/w`` fields.
+        as_decimal: Whether to return each field as its exact ``Decimal`` instead of a float.
+    Returns:
+        Tuple[np.ndarray, np.ndarray]: The (3,) position and (4,) quaternion, float64 or object arrays of ``Decimal``.
+    """
+    fields: list = [pose.position.x, pose.position.y, pose.position.z,
+                    pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w]
+    values: np.ndarray = np.array([Decimal(f) for f in fields], dtype=object) if as_decimal \
+        else np.array(fields, dtype=np.float64)
+    return values[:3], values[3:]
+
+
+def pose_msg_to_transform(pose: Any) -> np.ndarray:
+    """
+    Converts a ROS ``geometry_msgs/Pose`` to a 4x4 transform.
+
+    Args:
+        pose: An object with ``position.x/y/z`` and ``orientation.x/y/z/w`` fields.
+    Returns:
+        np.ndarray: The 4x4 float64 transform, its quaternion normalized.
+    """
+    xyz, quat = pose_msg_to_xyz_quat(pose)
+    return xyz_quat_to_transform(xyz, quat)
 
 
 def transform_to_xyzrpy(T: np.ndarray, degrees: bool = False) -> np.ndarray:

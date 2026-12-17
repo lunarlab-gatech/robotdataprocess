@@ -33,15 +33,15 @@ RANDOM_HASH_GOLDEN = {True: ('5d31fa79ae296fadf6219665a8af1fddb24027241c10bf2e9f
                       False: ('2f30198891ffc8bbf9f8275d11dc1c14b6f1b7240f92ac0fe34540097127f7da', 0)}
 RANDOM_INTERP_GOLDEN_PATH = Path(__file__).parent / 'files' / 'test_PathData_lookup' / 'random_trajectory_interp_golden.npz'
 RANDOM_INTERP_ROTATION_ATOL = 1e-12  # scipy's Slerp/Rotation output varies by ~1e-16 across versions
-CSV_ROWS_GOLDEN = (b'#timestamp_kf,x,y,z,qx,qy,qz,qw\r\n0,1.1,-2.3,0.7,0.9,0.1,0.2,0.3\r\n'
+CSV_ROWS_GOLDEN = (b'#timestamp_kf,x,y,z,qw,qx,qy,qz\r\n0,1.1,-2.3,0.7,0.9,0.1,0.2,0.3\r\n'
                    b'249999999,1.9,-2.0,0.3,0.9238795325112867,0.0,0.0,0.38268343236508984\r\n'
                    b'499999999,3.3,-1.1,-0.2,0.7,-0.3,0.1,0.5\r\n999999999,2.7,0.4,-1.3,0.5,0.5,0.5,0.5\r\n'
                    b'1999999999,0.1,1.7,2.9,2.0,0.0,0.0,0.0\r\n')
-CSV_DUPLICATE_GOLDEN = (b'#timestamp_kf,x,y,z,qx,qy,qz,qw\r\n0,1.1,-2.3,0.7,0.9,0.1,0.2,0.3\r\n'
+CSV_DUPLICATE_GOLDEN = (b'#timestamp_kf,x,y,z,qw,qx,qy,qz\r\n0,1.1,-2.3,0.7,0.9,0.1,0.2,0.3\r\n'
                         b'999999999,1.9,-2.0,0.3,0.9238795325112867,0.0,0.0,0.38268343236508984\r\n'
                         b'999999999,1.9,-2.0,0.3,0.9238795325112867,0.0,0.0,0.38268343236508984\r\n'
                         b'1999999999,2.7,0.4,-1.3,0.5,0.5,0.5,0.5\r\n')
-CSV_BIG_TIMES_GOLDEN = (b'#timestamp_kf,x,y,z,qx,qy,qz,qw\r\n1700000000123456512,1.1,-2.3,0.7,0.9,0.1,0.2,0.3\r\n'
+CSV_BIG_TIMES_GOLDEN = (b'#timestamp_kf,x,y,z,qw,qx,qy,qz\r\n1700000000123456512,1.1,-2.3,0.7,0.9,0.1,0.2,0.3\r\n'
                         b'1700000000500000000,1.9,-2.0,0.3,0.9238795325112867,0.0,0.0,0.38268343236508984\r\n'
                         b'1700000001000000000,3.3,-1.1,-0.2,0.7,-0.3,0.1,0.5\r\n')
 FROM_POSES_POSITIONS_GOLDEN = [[1.1, -2.3, 0.7], [2.1799999999999997, -1.82, 0.2],

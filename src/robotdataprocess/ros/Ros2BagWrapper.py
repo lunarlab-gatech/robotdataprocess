@@ -1,6 +1,6 @@
+from collections import defaultdict
 from ..data_types.Data import ROSMsgLibType
 from ..data_types.SequentialData.SequentialData import SequentialData
-from collections import defaultdict
 from decimal import Decimal
 import glob
 import inspect
@@ -12,14 +12,12 @@ from rosbags.rosbag1.writer import Connection
 from rosbags.rosbag2 import Reader as Reader2
 from rosbags.rosbag2 import Writer as Writer2
 from rosbags.typesys import Stores, get_typestore, get_types_from_msg
-import sys
 from rosbags.typesys.store import Typestore
 import tqdm
 from typeguard import typechecked
 from typing import Any, Union, Tuple, List, Dict
+from ..utils.time_utils import ros_stamp_to_ns
 import yaml
-import matplotlib.pyplot as plt
-from scipy.spatial.transform import Rotation as R
 
 class Ros2BagWrapper:
     """
@@ -311,7 +309,7 @@ class Ros2BagWrapper:
         """
 
         if hasattr(msg, 'header') and hasattr(msg.header, 'stamp'):
-            return Decimal(msg.header.stamp.sec) + Decimal(msg.header.stamp.nanosec) * Decimal("1e-9")
+            return Decimal(ros_stamp_to_ns(msg.header.stamp)) * Decimal("1e-9")
         else:
             raise ValueError(f"Messages does not have a valid header with timestamp: {msg}")
         

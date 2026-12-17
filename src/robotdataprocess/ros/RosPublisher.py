@@ -1,7 +1,10 @@
+import copy
+from ..data_loading.DataLoaderSLAM import DataLoaderSLAM
+from ..data_loading.SensorCalibration import CameraType
+from ..data_types.CameraData import CameraData
 from ..data_types.Data import ROSMsgLibType
 from ..data_types.SequentialData.SequentialData import SequentialData
-from ..data_types.ImageData.ImageData import ImageData
-from ..utils.ModuleImporter import ModuleImporter
+from decimal import Decimal
 from enum import Enum
 import multiprocessing
 from multiprocessing import Process, Manager, Event, resource_tracker
@@ -10,22 +13,22 @@ import multiprocessing.shared_memory
 from multiprocessing.shared_memory import SharedMemory
 import numpy as np
 import queue as queue_module
-import os
 from rich.live import Live
 from rich.table import Table
-from rich.console import Console
-from rich.markup import escape
 import signal
 import time
 import traceback
 from typeguard import typechecked
-from typing import List, Union, Any, Tuple
+from typing import Any, List, Optional, Tuple, Union
+from ..utils.conversion_utils import col_to_dec_arr
+from ..utils.ModuleImporter import ModuleImporter
 
 ROS_PUB_QUEUE_SIZE = 10
 MSG_QUEUE_MAX_SIZE = 20 # entries
 RESTART_JUMP_MSGS = 5 # msgs
 CLOCK_TOPIC = '/clock'
 CLOCK_HZ = 100.0
+CAMERA_INFO_HZ = 1.0  # nominal rate for a dataset's one latched CameraInfo
 
 def neutralize_resource_tracker():
     # Create a dummy tracker class that won't crash
@@ -859,3 +862,56 @@ def publish_data_ROS_multiprocess(data_list: List[SequentialData], data_topics: 
         pass
     elif shutdown_ros:
         raise NotImplementedError(f"Unsupported ROSMsgLibType {libtype} for shutdown_ros parameter!")
+
+def publish_dataset_ROS(dataset_name: str, dataset_path: str, robots: List[str], topic_template: str = '/{robot}/{stream}',
+                        use_lidar: bool = False, use_gt_odom: bool = False, duration: Optional[float] = None,
+                        workers: int = 2, **loader_kwargs: Any) -> None:
+    """
+    Publishes a dataset's sensor streams over ROS2 as its robots would: per robot the RGB images, depth (or LiDAR),
+    odometry and the RGB camera's latched CameraInfo, all loaded by the dataset's DataLoaderSLAM as offline loads them.
+
+    Args:
+        dataset_name: Dataset family, as DataLoaderSLAM.loader_for takes it (e.g. ``"hercules"``).
+        dataset_path: Root directory of one version of the dataset.
+        robots: Robots whose streams to publish.
+        topic_template: Topic name format with ``{robot}`` and ``{stream}`` fields, where stream is one of ``rgb``,
+            ``depth``, ``lidar``, ``odom`` and ``camera_info``.
+        use_lidar: Whether to publish LiDAR instead of depth.
+        use_gt_odom: Whether to publish ground-truth odometry instead of estimated odometry.
+        duration: Seconds to keep from each robot's earliest stamp; None publishes everything.
+        workers: Worker processes per image or LiDAR stream.
+        **loader_kwargs: Dataset-specific loader arguments (e.g. ``sequence`` for Kimera-Multi).
+    Raises:
+        ValueError: If ``duration`` is not positive, or a stream is left with fewer than two samples.
+    """
+    if duration is not None and duration <= 0:
+        raise ValueError(f"duration must be positive, not {duration}.")
+
+    # Each robot's streams as (name, data, message type, workers), cropped and with its calibration
+    loader = DataLoaderSLAM.loader_for(dataset_name)
+    published: List[Tuple[str, str, SequentialData, Union[str, None], int]] = []
+    for robot in robots:
+        rgb, depth, lidar, odom = loader.load_sensor_streams(dataset_path, robot, use_lidar, use_gt_odom, **loader_kwargs)
+        streams: List[Tuple[str, SequentialData, Union[str, None], int]] = [
+            ('rgb', rgb, None, workers), ('lidar', lidar, None, workers) if use_lidar else ('depth', depth, None, workers),
+            ('odom', odom, 'Odometry', 1)]
+        start: Decimal = min(data.timestamps[0] for _, data, _, _ in streams)
+        if duration is not None:
+            for _, data, _, _ in streams:
+                data.crop_data(start, start + Decimal(str(duration)))
+
+        # The calibration carries no time of its own, so it is stamped when the robot's data starts
+        camera_info: CameraData = copy.deepcopy(loader.get_calibration(dataset_path, robot, **loader_kwargs)
+                                                .get_cam_params(CameraType.RGB))
+        camera_info.timestamps = col_to_dec_arr([start])
+        streams.append(('camera_info', camera_info, None, 1))
+        published.extend((robot, name, data, msg_type, n_workers) for name, data, msg_type, n_workers in streams)
+
+    # One latched CameraInfo has no rate, so it gets a nominal one
+    publish_data_ROS_multiprocess(
+        data_list=[data for _, _, data, _, _ in published],
+        data_topics=[topic_template.format(robot=robot, stream=name) for robot, name, _, _, _ in published],
+        data_msg_type=[msg_type for _, _, _, msg_type, _ in published],
+        data_hz=[CAMERA_INFO_HZ if name == 'camera_info' else data.get_rate_hz() for _, name, data, _, _ in published],
+        data_workers=[n_workers for _, _, _, _, n_workers in published],
+        libtype=ROSMsgLibType.RCLPY, shutdown_ros=False, wait_for_sub=True, publish_clock=False)

@@ -1,23 +1,30 @@
+from decimal import Decimal
 import inspect
 from multiprocessing import Process
 import numpy as np
 import os
 from pathlib import Path
 from robotdataprocess import LiDARData, CoordinateFrame, ImuData, OdometryData
+from robotdataprocess.data_loading.DataLoaderSLAM import DataLoaderSLAM
+from robotdataprocess.data_loading.SensorCalibration import CameraType
+from robotdataprocess.data_types.CameraData import CameraData
 from robotdataprocess.data_types.Data import ROSMsgLibType
 from robotdataprocess.data_types.SequentialData.SequentialData import SequentialData
 from robotdataprocess.data_types.ImageData.ImageData import ImageData
 from robotdataprocess.data_types.ImageData.ImageDataInMemory import ImageDataInMemory
 from robotdataprocess.data_types.OdometryData import PATH_SLICE_STEP
 from robotdataprocess.utils.ModuleImporter import ModuleImporter
-from robotdataprocess.ros.RosPublisher import publish_data_ROS_multiprocess
+import robotdataprocess.ros.RosPublisher as RosPublisherModule
+from robotdataprocess.ros.RosPublisher import publish_data_ROS_multiprocess, publish_dataset_ROS
 import signal
 import struct
 import subprocess
 import time
+from types import SimpleNamespace
 from typing import Any, Callable, Optional
 from numpy.typing import NDArray
 import unittest
+from unittest import mock
 
 # Timeout in seconds for each sub-test process (subscriber + publisher) to complete
 ROS1_SUBTEST_TIMEOUT = 30
@@ -474,6 +481,140 @@ class TestRosPublisherROS1(unittest.TestCase):
             self._kill_process_tree(p)
             self.fail(f"ImuData sub-test timed out after {ROS1_SUBTEST_TIMEOUT}s")
         self.assertEqual(p.exitcode, 0, f"Child process failed with exit code {p.exitcode}")
+
+
+class _Stream(SequentialData):
+    """ A sensor stream reduced to what publish_dataset_ROS reads: timestamps and an inclusive crop. """
+
+    def crop_data(self, start: Decimal, end: Decimal):
+        self.timestamps = self.timestamps[(self.timestamps >= start) & (self.timestamps <= end)]
+        self._invalidate_cache()
+
+
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
+class TestPublishDatasetROS(unittest.TestCase):
+
+    def setUp(self):
+        """ A fake loader whose robots stream at distinct rates, so a swapped stream or rate shows. """
+        self.loaded: dict = {}
+        self.calibrations: dict = {}
+        self.load_calls: list = []
+        self.calibration_calls: list = []
+        test = self
+
+        def stream(name: str, start: str, hz: int, n: int) -> _Stream:
+            return _Stream(name, [Decimal(start) + Decimal(i) / Decimal(hz) for i in range(n)])
+
+        class FakeLoader:
+            @staticmethod
+            def load_sensor_streams(dataset_path: str, robot: str, use_lidar: bool, use_gt_odom: bool, **kwargs):
+                test.load_calls.append((dataset_path, robot, use_lidar, use_gt_odom, kwargs))
+                streams = (stream('rgb', '100.0', 10, 21), None if use_lidar else stream('depth', '100.2', 5, 10),
+                           stream('lidar', '100.1', 4, 8) if use_lidar else None, stream('odom', '99.9', 20, 41))
+                test.loaded[robot] = streams
+                return streams
+
+            @staticmethod
+            def get_calibration(dataset_path: str, robot: str, **kwargs):
+                test.calibration_calls.append((dataset_path, robot, kwargs))
+                camera = CameraData(f'{robot}_cam', 640, 480, CameraData.DistortionModel.RADIAL_TANGENTIAL,
+                                    CameraData.CameraModel.PINHOLE, 0.0, np.eye(3), np.zeros(5), np.eye(3),
+                                    np.zeros((3, 4)))
+                test.calibrations[robot] = camera
+                return SimpleNamespace(get_cam_params=lambda which: camera if which == CameraType.RGB else None)
+
+        loader_patch = mock.patch.object(DataLoaderSLAM, 'loader_for', side_effect=lambda name: FakeLoader)
+        self.loader_for = loader_patch.start()
+        self.addCleanup(loader_patch.stop)
+        publish_patch = mock.patch.object(RosPublisherModule, 'publish_data_ROS_multiprocess')
+        self.publish = publish_patch.start()
+        self.addCleanup(publish_patch.stop)
+
+    def _published(self) -> dict:
+        """ The one publish_data_ROS_multiprocess call's keyword arguments. """
+        self.publish.assert_called_once()
+        self.assertEqual(self.publish.call_args.args, ())
+        return self.publish.call_args.kwargs
+
+    def test_two_robots_with_depth(self):
+        """ Each robot's rgb, depth, odom and camera_info, in that order, with their rates, workers and types. """
+        publish_dataset_ROS('hercules', '/data/V1', ['A', 'B'], workers=3)
+        self.loader_for.assert_called_once_with('hercules')
+        kwargs = self._published()
+        self.assertEqual(kwargs['data_topics'], ['/A/rgb', '/A/depth', '/A/odom', '/A/camera_info',
+                                                 '/B/rgb', '/B/depth', '/B/odom', '/B/camera_info'])
+        for robot, offset in (('A', 0), ('B', 4)):
+            rgb, depth, _, odom = self.loaded[robot]
+            self.assertIs(kwargs['data_list'][offset], rgb)
+            self.assertIs(kwargs['data_list'][offset + 1], depth)
+            self.assertIs(kwargs['data_list'][offset + 2], odom)
+        np.testing.assert_allclose(kwargs['data_hz'], [10.0, 5.0, 20.0, 1.0] * 2)
+        self.assertEqual(kwargs['data_workers'], [3, 3, 1, 1] * 2)
+        self.assertEqual(kwargs['data_msg_type'], [None, None, 'Odometry', None] * 2)
+        self.assertEqual(kwargs['libtype'], ROSMsgLibType.RCLPY)
+        self.assertEqual((kwargs['shutdown_ros'], kwargs['wait_for_sub'], kwargs['publish_clock']), (False, True, False))
+        self.assertEqual([call[1] for call in self.load_calls], ['A', 'B'])
+        self.assertEqual([call[1] for call in self.calibration_calls], ['A', 'B'])
+
+    def test_camera_info_is_a_stamped_copy_of_the_rgb_calibration(self):
+        """ camera_info is the RGB camera's calibration, stamped at the robot's first sensor stamp; the loader's is untouched. """
+        publish_dataset_ROS('hercules', '/data/V1', ['A'])
+        camera_info: CameraData = self._published()['data_list'][3]
+        original: CameraData = self.calibrations['A']
+        self.assertIsNot(camera_info, original)
+        self.assertEqual((camera_info.frame_id, camera_info.width, camera_info.height), ('A_cam', 640, 480))
+        np.testing.assert_array_equal(camera_info.K, original.K)
+        self.assertEqual(list(camera_info.timestamps), [Decimal('99.9')])
+        self.assertEqual(list(original.timestamps), [Decimal('0')])
+
+    def test_lidar_streams_replace_depth(self):
+        """ With use_lidar the robot's lidar stream is published on its lidar topic instead of depth. """
+        publish_dataset_ROS('hercules', '/data/V1', ['A'], use_lidar=True)
+        kwargs = self._published()
+        self.assertEqual(kwargs['data_topics'], ['/A/rgb', '/A/lidar', '/A/odom', '/A/camera_info'])
+        self.assertIs(kwargs['data_list'][1], self.loaded['A'][2])
+        np.testing.assert_allclose(kwargs['data_hz'], [10.0, 4.0, 20.0, 1.0])
+
+    def test_topic_template(self):
+        """ Topic names come from the template's robot and stream fields. """
+        publish_dataset_ROS('hercules', '/data/V1', ['A'], topic_template='/{robot}/sensors/{stream}')
+        self.assertEqual(self._published()['data_topics'],
+                         ['/A/sensors/rgb', '/A/sensors/depth', '/A/sensors/odom', '/A/sensors/camera_info'])
+
+    def test_loader_arguments_reach_every_robot(self):
+        """ use_lidar, use_gt_odom and extra loader arguments reach both the streams and the calibration. """
+        publish_dataset_ROS('kimera_multi', '/data/V2', ['A', 'B'], use_lidar=True, use_gt_odom=True, sequence='s1')
+        self.assertEqual(self.load_calls, [('/data/V2', 'A', True, True, {'sequence': 's1'}),
+                                           ('/data/V2', 'B', True, True, {'sequence': 's1'})])
+        self.assertEqual(self.calibration_calls, [('/data/V2', 'A', {'sequence': 's1'}), ('/data/V2', 'B', {'sequence': 's1'})])
+
+    def test_duration_crops_from_the_robots_earliest_stamp(self):
+        """ Every stream keeps [earliest first stamp, + duration], measured from odom's 99.9, not each stream's own start. """
+        publish_dataset_ROS('hercules', '/data/V1', ['A'], duration=0.5)
+        rgb, depth, _, odom = self.loaded['A']
+        self.assertEqual(list(rgb.timestamps), [Decimal('100.0') + Decimal(i) / 10 for i in range(5)])
+        self.assertEqual(list(depth.timestamps), [Decimal('100.2'), Decimal('100.4')])
+        self.assertEqual(list(odom.timestamps), [Decimal('99.9') + Decimal(i) / 20 for i in range(11)])
+
+    def test_no_duration_keeps_every_sample(self):
+        """ Without a duration nothing is cropped. """
+        publish_dataset_ROS('hercules', '/data/V1', ['A'])
+        self.assertEqual([s.len() for s in self.loaded['A'] if s is not None], [21, 10, 41])
+
+    def test_non_positive_duration_raises(self):
+        """ A duration of zero or less would publish nothing, so it is refused before loading. """
+        for duration in (0.0, -1.0):
+            with self.subTest(duration=duration):
+                with self.assertRaisesRegex(ValueError, 'duration'):
+                    publish_dataset_ROS('hercules', '/data/V1', ['A'], duration=duration)
+        self.assertEqual(self.load_calls, [])
+        self.publish.assert_not_called()
+
+    def test_stream_with_fewer_than_two_samples_raises(self):
+        """ Cropped to [99.9, 100.0], rgb keeps one sample and so has no rate; it is refused rather than given a guess. """
+        with self.assertRaisesRegex(ValueError, 'Not enough data samples'):
+            publish_dataset_ROS('hercules', '/data/V1', ['A'], duration=0.1)
+        self.publish.assert_not_called()
 
 
 if __name__ == "__main__":

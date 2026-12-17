@@ -1,15 +1,9 @@
 from __future__ import annotations
 
-from ..utils import math_utils
-from ..utils.conversion_utils import col_to_dec_arr, dec_arr_to_float_arr
 from .Data import CoordinateFrame, ROSMsgLibType
 import decimal
 from decimal import Decimal
-from evo.core import geometry
-import matplotlib.pyplot as plt
-from ..utils.ModuleImporter import ModuleImporter
 import numpy as np
-from numpy.typing import NDArray
 from .PathData import PathData
 from pathlib import Path
 from ..ros.Ros2BagWrapper import Ros2BagWrapper
@@ -17,10 +11,11 @@ from rosbags.rosbag1 import Reader as Reader1
 from rosbags.rosbag2 import Reader as Reader2
 from rosbags.typesys import Stores, get_typestore
 from rosbags.typesys.store import Typestore
-from scipy.spatial.transform import Rotation as R
+import tqdm
 from typeguard import typechecked
 from typing import Any, ClassVar, List, Tuple, Union
-import tqdm
+from ..utils import math_utils
+from ..utils.ModuleImporter import ModuleImporter
 
 PATH_SLICE_STEP = 40
 
@@ -131,10 +126,7 @@ class OdometryData(PathData):
                 
                 timestamps_np[i] = bag_wrapper.extract_timestamp(msg)
                 received_np[i] = Decimal(timestamp) * Decimal('1e-9')
-                pos = msg.pose.pose.position
-                positions_np[i] = np.array([Decimal(pos.x), Decimal(pos.y), Decimal(pos.z)])
-                ori = msg.pose.pose.orientation
-                orientations_np[i] = np.array([Decimal(ori.x), Decimal(ori.y), Decimal(ori.z), Decimal(ori.w)])
+                positions_np[i], orientations_np[i] = math_utils.pose_msg_to_xyz_quat(msg.pose.pose, as_decimal=True)
 
                 # NOTE: Doesn't support Twist information currently
 
@@ -201,13 +193,9 @@ class OdometryData(PathData):
                     if msg_type == "Odometry":
                         child_frame_id = msg.child_frame_id
 
-                timestamps_np[i] = (Decimal(msg.header.stamp.sec) +
-                                    Decimal(msg.header.stamp.nanosec) * Decimal('1e-9'))
+                timestamps_np[i] = Ros2BagWrapper.extract_timestamp(msg)
                 pose = msg.pose.pose if msg_type == "Odometry" else msg.pose
-                pos = pose.position
-                positions_np[i] = np.array([Decimal(pos.x), Decimal(pos.y), Decimal(pos.z)])
-                ori = pose.orientation
-                orientations_np[i] = np.array([Decimal(ori.x), Decimal(ori.y), Decimal(ori.z), Decimal(ori.w)])
+                positions_np[i], orientations_np[i] = math_utils.pose_msg_to_xyz_quat(pose, as_decimal=True)
 
                 pbar.update(1)
 

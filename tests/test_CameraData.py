@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from robotdataprocess.data_types.CameraData import CameraData
 from robotdataprocess.data_types.Data import ROSMsgLibType
@@ -706,6 +707,60 @@ class TestCameraDataFromKMono(unittest.TestCase):
     def test_K_of_wrong_size_raises(self) -> None:
         with self.assertRaises(ValueError):
             CameraData.from_K_mono('camera', 640, 480, [400.0, 0.0, 320.0, 0.0, 410.0, 240.0, 0.0, 0.0], [])
+
+
+@unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")
+class TestCameraDataFromCameraInfoMsg(unittest.TestCase):
+
+    # Every entry distinct, so a K/P mix-up, a transposed reshape or a swapped width/height shows
+    K = np.array([[940.86, 0.0, 799.16], [0.0, 938.55, 559.29], [0.0, 0.0, 1.0]])
+    D = np.array([0.1, -0.2, 0.003, -0.0015, 0.05])
+    R = np.array([[0.99998, 0.00412, -0.00431], [-0.00413, 0.99999, -0.00180], [0.00430, 0.00182, 0.99999]])
+    P = np.array([[920.14, 0.0, 801.33, -55.208], [0.0, 935.71, 561.05, 0.0], [0.0, 0.0, 1.0, 0.0]])
+
+    def _msg(self, store: Stores, distortion_model: str = 'plumb_bob'):
+        """ A CameraInfo as a bag of that ROS version deserializes it: lowercase matrix fields in ROS2, uppercase in ROS1. """
+        types = get_typestore(store).types
+        upper: bool = store == Stores.ROS1_NOETIC
+        header_args: dict = dict(stamp=types['builtin_interfaces/msg/Time'](sec=1, nanosec=0), frame_id='cam_optical')
+        if upper:
+            header_args['seq'] = 0
+        matrices: dict = {('K' if upper else 'k'): self.K.flatten(), ('D' if upper else 'd'): self.D,
+                          ('R' if upper else 'r'): self.R.flatten(), ('P' if upper else 'p'): self.P.flatten()}
+        return types['sensor_msgs/msg/CameraInfo'](
+            header=types['std_msgs/msg/Header'](**header_args), height=480, width=640,
+            distortion_model=distortion_model, binning_x=0, binning_y=0,
+            roi=types['sensor_msgs/msg/RegionOfInterest'](x_offset=0, y_offset=0, height=0, width=0, do_rectify=False),
+            **matrices)
+
+    def _assert_calibration(self, cam: CameraData) -> None:
+        """ Every field of the message, in its place and shape. """
+        self.assertEqual((cam.frame_id, cam.width, cam.height), ('cam_optical', 640, 480))
+        self.assertEqual(cam.distortion_model, CameraData.DistortionModel.RADIAL_TANGENTIAL)
+        self.assertEqual((cam.K.shape, cam.D.shape, cam.R.shape, cam.P.shape), ((3, 3), (5,), (3, 3), (3, 4)))
+        np.testing.assert_array_equal(cam.K, self.K)
+        np.testing.assert_array_equal(cam.D, self.D)
+        np.testing.assert_array_equal(cam.R, self.R)
+        np.testing.assert_array_equal(cam.P, self.P)
+
+    def test_ros2_message_with_defaults(self):
+        """ A ROS2 message needs no field names; the model defaults to pinhole and the time shift to 0. """
+        cam = CameraData.from_camera_info_msg(self._msg(Stores.ROS2_HUMBLE))
+        self._assert_calibration(cam)
+        self.assertEqual((cam.camera_model, cam.timeshift_cam_imu), (CameraData.CameraModel.PINHOLE, 0.0))
+
+    def test_ros1_message_with_explicit_arguments(self):
+        """ ROS1's uppercase field names, and a given camera model and time shift, are passed through. """
+        sentinel_model = mock.MagicMock(spec=CameraData.CameraModel)
+        cam = CameraData.from_camera_info_msg(self._msg(Stores.ROS1_NOETIC), sentinel_model, 0.0789, ('K', 'D', 'R', 'P'))
+        self._assert_calibration(cam)
+        self.assertIs(cam.camera_model, sentinel_model)
+        self.assertEqual(cam.timeshift_cam_imu, 0.0789)
+
+    def test_unsupported_distortion_model_raises(self):
+        """ Only plumb_bob is read from ROS. """
+        with self.assertRaises(NotImplementedError):
+            CameraData.from_camera_info_msg(self._msg(Stores.ROS2_HUMBLE, 'equidistant'))
 
 
 if __name__ == "__main__":

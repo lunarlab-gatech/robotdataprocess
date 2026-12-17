@@ -43,7 +43,6 @@ dependencies = ["coverage",
                 "typeguard>=4.4.4; python_version >= '3.10'",
                 "typeguard; python_version <= '3.9'",
 
-                "typer",
                 "pandas",
                 "pillow",
                 "pydantic>=2",
@@ -60,6 +59,3 @@ Issues = "https://github.com/lunarlab-gatech/robotdataprocess/issues"
 [build-system]
 requires = ["hatchling >= 1.26"]
 build-backend = "hatchling.build"
-
-[project.scripts]
-robotdataprocess = "robotdataprocess.__main__:app"
