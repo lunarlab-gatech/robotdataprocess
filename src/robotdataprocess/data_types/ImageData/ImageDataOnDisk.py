@@ -256,18 +256,19 @@ class ImageDataOnDisk(ImageData):
         self.encoding = encoding
 
     def depth_to_rgb(self, max_depth: Union[float, None] = None, color_map: Union[int, None] = cv2.COLORMAP_TURBO,
-                      reverse: bool = False) -> None:
+                      reverse: bool = False, depth_unit_m: float = 1.0) -> None:
         """
-        Colorizes _32FC1 depth imagery into a Mono8 or RGB8 visualization.
-        Depth is linearly normalized from [0, max_depth] to [0, 255];
-        depths at or above max_depth are treated as invalid and rendered
-        black. Sets self.encoding to Mono8 if color_map is None, else RGB8.
+        Colorizes _32FC1 or _16UC1 depth imagery into a Mono8 or RGB8 visualization.
+        Depth, converted to metres with depth_unit_m, is linearly normalized from
+        [0, max_depth] to [0, 255]; depths at or above max_depth, and pixels with no
+        depth (0), are treated as invalid and rendered black. Sets self.encoding to
+        Mono8 if color_map is None, else RGB8.
 
         Args:
-            max_depth: Depth mapped to the top of the visualization range.
+            max_depth: Depth (m) mapped to the top of the visualization range.
                 Depths at or above this are rendered black. If None, each
                 frame is normalized by its own maximum depth instead of a
-                fixed value, and no pixels are marked invalid.
+                fixed value, and only pixels with no depth are marked invalid.
             color_map: OpenCV colormap to apply (e.g. cv2.COLORMAP_TURBO).
                 If None, outputs raw normalized grayscale instead.
             reverse: If True, inverts the normalized depth before applying
@@ -275,23 +276,28 @@ class ImageDataOnDisk(ImageData):
                 None), so near depth renders at the opposite end of the
                 colormap/grayscale range. Invalid pixels are still rendered
                 black.
+            depth_unit_m: Metres per stored depth value, whatever the encoding (e.g. 0.001 for millimetres).
 
         Raises:
-            NotImplementedError: If self.encoding isn't _32FC1.
-            ValueError: If max_depth is given and isn't positive.
+            NotImplementedError: If self.encoding is neither _32FC1 nor _16UC1.
+            ValueError: If max_depth is given and isn't positive, or depth_unit_m isn't positive.
         """
-        if self.encoding != ImageData.ImageEncoding._32FC1:
-            raise NotImplementedError(f"depth_to_rgb only supports _32FC1 input, not {self.encoding}")
+        if self.encoding not in (ImageData.ImageEncoding._32FC1, ImageData.ImageEncoding._16UC1):
+            raise NotImplementedError(f"depth_to_rgb only supports _32FC1 or _16UC1 input, not {self.encoding}")
         if max_depth is not None and max_depth <= 0:
             raise ValueError(f"max_depth must be positive, got {max_depth}")
+        if depth_unit_m <= 0:
+            raise ValueError(f"depth_unit_m must be positive, got {depth_unit_m}")
 
-        def _convert(depth: np.ndarray, max_depth=max_depth, color_map=color_map, reverse=reverse) -> np.ndarray:
+        def _convert(stored: np.ndarray, max_depth=max_depth, color_map=color_map, reverse=reverse,
+                     depth_unit_m=depth_unit_m) -> np.ndarray:
+            depth: np.ndarray = stored * depth_unit_m
             if max_depth is not None:
                 frame_max_depth = max_depth
-                invalid_mask = depth >= max_depth
+                invalid_mask = (depth >= max_depth) | (stored == 0)
             else:
                 frame_max_depth = depth.max()
-                invalid_mask = np.zeros_like(depth, dtype=bool)
+                invalid_mask = stored == 0
 
             vis = ((depth / frame_max_depth).clip(0, 1) * 255).astype(np.uint8)
             if reverse:

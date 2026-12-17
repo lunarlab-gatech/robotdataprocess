@@ -2,12 +2,15 @@ from __future__ import annotations
 
 from contextlib import contextmanager, nullcontext
 import cv2
-from .math_utils import interpolate_poses
+from .math_utils import interpolate_poses, nearest_index
 import numpy as np
 from pathlib import Path
 import subprocess
-from typing import List, Optional, Tuple, Union
+from typing import List, Optional, Tuple, TYPE_CHECKING, Union
 import tqdm
+
+if TYPE_CHECKING:
+    from ..data_types.ImageData.ImageData import ImageData
 
 class VideoGenerator:
     """
@@ -37,7 +40,7 @@ class VideoGenerator:
             xlim: (x_min, x_max), in world units, that background was rendered at.
             ylim: (y_min, y_max), in world units, that background was rendered at.
             save_path: If provided, video is encoded and saved to this path (.mp4).
-                Otherwise, generate() plays the video back live in a window.
+                Otherwise, generate_traj_video_overlaid_on_env() plays the video back live in a window.
             dot_radius_px: Radius of the solid marker at each robot's current position.
             glow_radius_px: Radius of the blurred glow halo behind each marker.
             fade_trail_decay: Per-frame multiplicative decay of the fading trail's opacity, in (0, 1).
@@ -156,7 +159,7 @@ class VideoGenerator:
         """
         Context manager yielding a cv2.VideoWriter to write frames to, that
         re-encodes to H.264/AVC at output_path on a clean exit and cleans up
-        its temporary file -- shared by VideoGenerator.generate() and
+        its temporary file -- shared by VideoGenerator.generate_traj_video_overlaid_on_env() and
         ImageData.to_mp4 so both produce PowerPoint/web-compatible video
         without duplicating the write-then-re-encode logic (see
         reencode_to_h264). Frames are first written, via cv2's "mp4v" fourcc,
@@ -194,6 +197,126 @@ class VideoGenerator:
             writer.release()
             VideoGenerator.reencode_to_h264(temp_path)
             temp_path.replace(output_path)
+
+    @staticmethod
+    def select_frame_indices(timestamps: np.ndarray, fps: float, video_duration_sec: float,
+                             max_frame_time_margin_sec: float, video_span_sec: Optional[float] = None) -> np.ndarray:
+        """
+        The source frame shown at each of round(fps * video_duration_sec) (at least one) evenly spaced output times
+        in [0, video_duration_sec), with the source's timestamps shifted to start at 0 and scaled so video_span_sec
+        of source fills the video: the nearest frame (a tie goes to the earlier one), holding the last frame once the
+        source has ended.
+
+        Args:
+            timestamps: The source's sorted timestamps (s).
+            fps: The output video's frame rate.
+            video_duration_sec: The output video's duration (s).
+            max_frame_time_margin_sec: Largest allowed gap, on the video's timeline, between an output time within
+                the source's span and its nearest source frame.
+            video_span_sec: The source time (s) that fills video_duration_sec; None for the source's own span.
+        Returns:
+            np.ndarray: The source frame index at each output time.
+        Raises:
+            ValueError: If timestamps has fewer than 2 entries, or an output time within the source's span has no
+                source frame within max_frame_time_margin_sec.
+        """
+        if len(timestamps) < 2:
+            raise ValueError("Cannot resample with fewer than 2 timestamps.")
+
+        # Scale source timestamps onto the video's timeline, and find each output time's nearest source frame
+        source_times: np.ndarray = np.asarray(timestamps, dtype=np.float64)
+        span_sec: np.float64 = np.float64(np.ptp(source_times) if video_span_sec is None else video_span_sec)
+        scaled_source_times: np.ndarray = (source_times - source_times[0]) * (video_duration_sec / span_sec)
+        num_output_frames: int = max(int(round(fps * video_duration_sec)), 1)
+        output_times: np.ndarray = np.linspace(0.0, video_duration_sec, num_output_frames, endpoint=False)
+        frame_indices: np.ndarray = nearest_index(scaled_source_times, output_times)
+
+        # Only output times while the source is still running need a nearby frame; later ones hold its last frame
+        gaps: np.ndarray = np.abs(scaled_source_times[frame_indices] - output_times)
+        gaps[output_times > scaled_source_times[-1]] = 0.0
+        if np.any(gaps > max_frame_time_margin_sec):
+            worst = int(np.argmax(gaps))
+            raise ValueError(
+                f"No source frame within max_frame_time_margin_sec ({max_frame_time_margin_sec:.4f}s) of output "
+                f"sample at {output_times[worst]:.4f}s (nearest is {gaps[worst]:.4f}s away).")
+        return frame_indices
+
+    @staticmethod
+    def _letterbox(image: np.ndarray, tile_size: Tuple[int, int]) -> np.ndarray:
+        """ Scales a BGR image to fit tile_size (width, height) without stretching, centred on black. """
+        tile_width, tile_height = tile_size
+        scale: float = min(tile_width / image.shape[1], tile_height / image.shape[0])
+        width: int = max(int(round(image.shape[1] * scale)), 1)
+        height: int = max(int(round(image.shape[0] * scale)), 1)
+        tile: np.ndarray = np.zeros((tile_height, tile_width, 3), dtype=np.uint8)
+        top, left = (tile_height - height) // 2, (tile_width - width) // 2
+        tile[top:top + height, left:left + width] = cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
+        return tile
+
+    @staticmethod
+    def generate_grid_sensor_video(feeds: List[ImageData], grid_shape: Tuple[int, int], output_path: Union[Path, str],
+                                   fps: float, video_duration_sec: float,
+                                   tile_size: Optional[Tuple[int, int]] = None, names: Optional[List[str]] = None,
+                                   max_frame_time_margin_sec: float = 0.1) -> None:
+        """
+        Saves an .mp4 of image feeds tiled row by row into a grid, each letterboxed into one tile size and optionally
+        labelled. Every feed plays from its own first frame at one shared speed, so the longest feed fills
+        video_duration_sec and shorter ones hold their last frame (see select_frame_indices).
+
+        Args:
+            feeds: The image feeds, in Mono8, RGB8 or BGR8 (colorize depth with depth_to_rgb first).
+            grid_shape: (rows, columns) of tiles; cells beyond the feeds stay black.
+            output_path: Path to save the H.264 .mp4 to.
+            fps: The output video's frame rate.
+            video_duration_sec: The output video's duration (s).
+            tile_size: (width, height) of each tile in pixels; None for the largest feed's width and height.
+            names: Text drawn at the top left of each feed's tile, or None for no labels.
+            max_frame_time_margin_sec: See select_frame_indices.
+        Raises:
+            ValueError: If there are no feeds, more feeds than cells, names don't match the feeds, a feed has fewer
+                than 2 frames, or a running feed has a gap (see select_frame_indices).
+            NotImplementedError: If a feed's encoding can't be converted to BGR8.
+        """
+        from ..data_types.ImageData.ImageData import ImageData
+
+        # Check arguments, and how each feed becomes BGR
+        rows, cols = grid_shape
+        if not 1 <= len(feeds) <= rows * cols:
+            raise ValueError(f"{len(feeds)} feeds do not fit a {rows}x{cols} grid.")
+        if names is not None and len(names) != len(feeds):
+            raise ValueError(f"{len(names)} names given for {len(feeds)} feeds.")
+        conversions: list = [ImageData.ImageEncoding.get_encoding_conversion(feed.encoding,
+                                                                             ImageData.ImageEncoding.BGR8)
+                             for feed in feeds]
+        if tile_size is None:
+            tile_size = (max(feed.width for feed in feeds), max(feed.height for feed in feeds))
+        tile_width, tile_height = tile_size
+
+        # Pick each feed's frames, all at the speed that fits the longest feed into the video
+        longest_span_sec: float = max(float(np.ptp(np.asarray(feed.timestamps, dtype=np.float64))) for feed in feeds)
+        frame_indices: List[np.ndarray] = [VideoGenerator.select_frame_indices(
+            feed.timestamps, fps, video_duration_sec, max_frame_time_margin_sec, longest_span_sec) for feed in feeds]
+
+        # Write each output frame, tile by tile
+        pbar = tqdm.tqdm(total=len(frame_indices[0]), desc="Writing Video...", unit=" frames")
+        try:
+            with VideoGenerator.open_video_writer(output_path, fps, (cols * tile_width, rows * tile_height)) as writer:
+                for k in range(len(frame_indices[0])):
+                    frame: np.ndarray = np.zeros((rows * tile_height, cols * tile_width, 3), dtype=np.uint8)
+                    for i, feed in enumerate(feeds):
+                        tile: np.ndarray = VideoGenerator._letterbox(conversions[i](feed.images[frame_indices[i][k]]),
+                                                                     tile_size)
+                        if names is not None:
+                            cv2.putText(tile, names[i], (8, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 3,
+                                        cv2.LINE_AA)
+                            cv2.putText(tile, names[i], (8, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1,
+                                        cv2.LINE_AA)
+                        row, col = divmod(i, cols)
+                        frame[row * tile_height:(row + 1) * tile_height, col * tile_width:(col + 1) * tile_width] = tile
+                    writer.write(frame)
+                    pbar.update()
+        finally:
+            pbar.close()
 
     @staticmethod
     def _interpolate_xy_at_times(timestamps: np.ndarray, xy: np.ndarray, frame_times: np.ndarray) -> np.ndarray:
@@ -378,9 +501,10 @@ class VideoGenerator:
         cv2.circle(frame, (cx, cy), max(int(round(dot_radius_px)), 1), color_bgr, -1, lineType=cv2.LINE_AA)
         return frame
 
-    def generate(self, timestamps_list: List[np.ndarray], positions_world_list: List[np.ndarray],
-                 colors_bgr: List[Tuple[int, int, int]], video_duration_sec: float,
-                 names: Optional[List[str]] = None, title: Optional[str] = None) -> None:
+    def generate_traj_video_overlaid_on_env(self, timestamps_list: List[np.ndarray],
+                                            positions_world_list: List[np.ndarray],
+                                            colors_bgr: List[Tuple[int, int, int]], video_duration_sec: float,
+                                            names: Optional[List[str]] = None, title: Optional[str] = None) -> None:
         """
         Builds one shared frame-time grid spanning every robot's combined
         timestamp range (sized to video_duration_sec at self.fps), interpolates

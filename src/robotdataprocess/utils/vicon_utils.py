@@ -11,6 +11,8 @@ def read_vicon_capture_times(xcp_path: Union[Path, str], utc_offset_h: int) -> T
     Reads when a Vicon Tracker capture started and ended from its .xcp file, whose every camera holds a
     ``<Capture START_TIME=... END_TIME=...>`` in the VICON PC's local standard time, to the millisecond.
 
+    NOTE: This function has not been human-verified yet.
+
     Args:
         xcp_path (Path | str): Path to the capture's .xcp file.
         utc_offset_h (int): The VICON PC's standard-time UTC offset in hours (e.g. -5 for EST).
@@ -30,7 +32,11 @@ def read_vicon_capture_times(xcp_path: Union[Path, str], utc_offset_h: int) -> T
 
 
 def _local_standard_to_utc(time_str: str, utc_offset_h: int) -> Decimal:
-    """ Converts Tracker's 'YYYY-MM-DD hh:mm:ss.fff ST' local standard time to Unix epoch seconds, exactly. """
+    """ 
+    Converts Tracker's 'YYYY-MM-DD hh:mm:ss.fff ST' local standard time to Unix epoch seconds, exactly. 
+    
+    NOTE: This function has not been human-verified yet.
+    """
     match: Optional[re.Match] = re.fullmatch(r'(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}(\.\d+)?) ST', time_str)
     if match is None:
         raise ValueError(f"Capture time {time_str!r} is not in the form 'YYYY-MM-DD hh:mm:ss.fff ST'.")

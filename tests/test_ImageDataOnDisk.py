@@ -228,13 +228,15 @@ class TestImageDataOnDisk(unittest.TestCase):
         self.assertEqual(vis.shape, (2, 2, 3))
 
         # Expected result: normalize [0, max_depth] -> [0, 255], colormap, then
-        # zero out pixels at or above max_depth
+        # zero out pixels at or above max_depth and those with no depth (0)
         normalized = ((original_depth / max_depth).clip(0, 1) * 255).astype(np.uint8)
         expected = cv2.applyColorMap(normalized, cv2.COLORMAP_TURBO)[..., ::-1]
         expected[original_depth >= max_depth] = 0
+        expected[original_depth == 0] = 0
         np.testing.assert_array_equal(vis, expected)
 
-        # Pixels at/above max_depth are rendered black
+        # Pixels at/above max_depth, or with no depth, are rendered black
+        np.testing.assert_array_equal(vis[0, 0], [0, 0, 0])
         np.testing.assert_array_equal(vis[1, 0], [0, 0, 0])
         np.testing.assert_array_equal(vis[1, 1], [0, 0, 0])
 
@@ -253,13 +255,15 @@ class TestImageDataOnDisk(unittest.TestCase):
         self.assertEqual(vis.shape, (2, 2, 3))
 
         # Expected result: normalize [0, max_depth] -> [0, 255], invert, colormap,
-        # then zero out pixels at or above max_depth
+        # then zero out pixels at or above max_depth and those with no depth (0)
         normalized = ((original_depth / max_depth).clip(0, 1) * 255).astype(np.uint8)
         expected = cv2.applyColorMap(255 - normalized, cv2.COLORMAP_TURBO)[..., ::-1]
         expected[original_depth >= max_depth] = 0
+        expected[original_depth == 0] = 0
         np.testing.assert_array_equal(vis, expected)
 
-        # Pixels at/above max_depth are still rendered black
+        # Pixels at/above max_depth, or with no depth (which reversed would be the top of the range), are still black
+        np.testing.assert_array_equal(vis[0, 0], [0, 0, 0])
         np.testing.assert_array_equal(vis[1, 0], [0, 0, 0])
         np.testing.assert_array_equal(vis[1, 1], [0, 0, 0])
 
@@ -305,10 +309,12 @@ class TestImageDataOnDisk(unittest.TestCase):
             self.assertEqual(vis.shape, (2, 2, 3))
 
             # Expected: normalize [0, this frame's own max] -> [0, 255], colormap;
-            # nothing is marked invalid since max_depth is frame-dependent
+            # only pixels with no depth (0) are invalid since max_depth is frame-dependent
             normalized = ((original_depth / original_depth.max()).clip(0, 1) * 255).astype(np.uint8)
             expected = cv2.applyColorMap(normalized, cv2.COLORMAP_TURBO)[..., ::-1]
+            expected[original_depth == 0] = 0
             np.testing.assert_array_equal(vis, expected)
+            np.testing.assert_array_equal(vis[0, 0], [0, 0, 0])
 
         # Both frames' max-depth pixel is normalized to the same top-of-range color,
         # even though the underlying depth values differ (100.0 vs. 50.0)
@@ -344,14 +350,62 @@ class TestImageDataOnDisk(unittest.TestCase):
         with self.assertRaises(ValueError):
             data.depth_to_rgb(-5.0)
 
-    def test_depth_to_rgb_requires_32fc1(self):
-        """ Test depth_to_rgb raises if the encoding isn't _32FC1. """
+    def test_depth_to_rgb_requires_a_depth_encoding(self):
+        """ Test depth_to_rgb raises if the encoding is neither _32FC1 nor _16UC1. """
         folder_path = Path(Path('.'), 'tests', 'files', 'test_ImageDataOnDisk', 'test_from_image_files').absolute()
         image_data = ImageDataOnDisk.from_image_files(folder_path, 'optical')
         self.assertEqual(image_data.encoding, ImageData.ImageEncoding.RGB8)
 
         with self.assertRaises(NotImplementedError):
             image_data.depth_to_rgb(100.0)
+
+    def _make_depth_data(self, subfolder: str, depth: np.ndarray,
+                         encoding: ImageData.ImageEncoding) -> ImageDataOnDisk:
+        """ One-frame ImageDataOnDisk of depth stored as given, in any depth encoding. """
+        folder = Path(Path('.'), 'tests', 'temporary_files', 'test_ImageDataOnDisk', subfolder).absolute()
+        folder.mkdir(parents=True, exist_ok=True)
+        np.save(folder / "1.000000000.npy", depth)
+        return ImageDataOnDisk('depth_cam', [Decimal('1')], depth.shape[0], depth.shape[1], encoding,
+                               [folder / "1.000000000.npy"])
+
+    def test_depth_to_rgb_16uc1_millimetres_match_32fc1_metres(self):
+        """ _16UC1 millimetres with depth_unit_m=0.001 render exactly like _32FC1 metres, grayscale and colormapped. """
+        mm: np.ndarray = np.array([[0, 1500], [3000, 6000]], dtype=np.uint16)
+        metres: np.ndarray = np.array([[0.0, 1.5], [3.0, 6.0]], dtype=np.float32)
+        for color_map, encoding in ((None, ImageData.ImageEncoding.Mono8),
+                                    (cv2.COLORMAP_TURBO, ImageData.ImageEncoding.RGB8)):
+            with self.subTest(color_map=color_map):
+                in_mm = self._make_depth_data('depth_to_rgb_16uc1_mm', mm, ImageData.ImageEncoding._16UC1)
+                in_m = self._make_depth_data('depth_to_rgb_32fc1_m', metres, ImageData.ImageEncoding._32FC1)
+                in_mm.depth_to_rgb(6.0, color_map=color_map, depth_unit_m=0.001)
+                in_m.depth_to_rgb(6.0, color_map=color_map)
+                self.assertEqual(in_mm.encoding, encoding)
+                np.testing.assert_array_equal(in_mm.images[0], in_m.images[0])
+        gray = self._make_depth_data('depth_to_rgb_16uc1_gray', mm, ImageData.ImageEncoding._16UC1)
+        gray.depth_to_rgb(6.0, color_map=None, depth_unit_m=0.001)
+        np.testing.assert_array_equal(gray.images[0], np.array([[0, 63], [127, 0]], dtype=np.uint8))
+
+    def test_depth_to_rgb_depth_unit_scales_32fc1_too(self):
+        """ depth_unit_m applies to _32FC1 as well: millimetres stored as floats match the same depths in metres. """
+        stored_mm: np.ndarray = np.array([[0.0, 1500.0], [3000.0, 6000.0]], dtype=np.float32)
+        in_mm = self._make_depth_data('depth_to_rgb_32fc1_mm', stored_mm, ImageData.ImageEncoding._32FC1)
+        in_mm.depth_to_rgb(6.0, color_map=None, depth_unit_m=0.001)
+        np.testing.assert_array_equal(in_mm.images[0], np.array([[0, 63], [127, 0]], dtype=np.uint8))
+
+    def test_depth_to_rgb_16uc1_frame_dependent_max(self):
+        """ With max_depth=None, _16UC1 is normalized by its frame's own max, which stays valid; no depth is black. """
+        stored_mm: np.ndarray = np.array([[0, 1500], [3000, 6000]], dtype=np.uint16)
+        data = self._make_depth_data('depth_to_rgb_16uc1_frame_max', stored_mm, ImageData.ImageEncoding._16UC1)
+        data.depth_to_rgb(max_depth=None, color_map=None, depth_unit_m=0.001)
+        np.testing.assert_array_equal(data.images[0], np.array([[0, 63], [127, 255]], dtype=np.uint8))
+
+    def test_depth_to_rgb_nonpositive_depth_unit_raises(self):
+        """ Test depth_to_rgb raises if depth_unit_m isn't positive. """
+        data = self._make_depth_data('depth_to_rgb_bad_unit', np.array([[0, 1500]], dtype=np.uint16),
+                                     ImageData.ImageEncoding._16UC1)
+        for unit in (0.0, -0.001):
+            with self.subTest(unit=unit), self.assertRaises(ValueError):
+                data.depth_to_rgb(6.0, depth_unit_m=unit)
 
     # =========================================================================
     # ================================ resize =================================

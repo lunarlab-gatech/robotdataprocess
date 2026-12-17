@@ -226,9 +226,10 @@ class TestGenerateSaveLock(unittest.TestCase):
             with mock.patch('robotdataprocess.utils.VideoGenerator.cv2.VideoWriter', return_value=fake_writer) as vw, \
                  mock.patch.object(VideoGenerator, 'reencode_to_h264', side_effect=fake_reencode), \
                  mock.patch('robotdataprocess.utils.VideoGenerator.cv2.destroyAllWindows') as destroy:
-                gen.generate([np.array([0.0, 2.0]), np.array([0.5, 1.5])],
-                             [np.array([[5.0, 1.0], [8.5, 1.0]]), np.array([[6.0, 4.0], [6.0, 4.0]])],
-                             [(255, 0, 0), (0, 255, 0)], video_duration_sec=1.0, names=names, title=title)
+                gen.generate_traj_video_overlaid_on_env(
+                    [np.array([0.0, 2.0]), np.array([0.5, 1.5])],
+                    [np.array([[5.0, 1.0], [8.5, 1.0]]), np.array([[6.0, 4.0], [6.0, 4.0]])],
+                    [(255, 0, 0), (0, 255, 0)], video_duration_sec=1.0, names=names, title=title)
 
             self.assertEqual(vw.call_args.args[2:], (5, (300, 60)))
             fake_writer.release.assert_called_once()
@@ -286,8 +287,9 @@ class TestGenerateSaveLock(unittest.TestCase):
         """ Test two timestamp arrays with only one position array raise ValueError. """
         gen = VideoGenerator(np.zeros((10, 10, 3), dtype=np.uint8), fps=5, xlim=(0.0, 1.0), ylim=(0.0, 1.0))
         with self.assertRaisesRegex(ValueError, "must be equal"):
-            gen.generate([np.array([0.0, 1.0]), np.array([0.0, 1.0])], [np.array([[0.0, 0.0], [1.0, 1.0]])],
-                         [(1, 2, 3), (4, 5, 6)], video_duration_sec=1.0)
+            gen.generate_traj_video_overlaid_on_env([np.array([0.0, 1.0]), np.array([0.0, 1.0])],
+                                                    [np.array([[0.0, 0.0], [1.0, 1.0]])],
+                                                    [(1, 2, 3), (4, 5, 6)], video_duration_sec=1.0)
 
     def test_live_playback_wait_delay(self):
         """ Test live playback waits round(1000 / fps) ms per frame (333 at 3 fps). """
@@ -295,8 +297,8 @@ class TestGenerateSaveLock(unittest.TestCase):
         with mock.patch('robotdataprocess.utils.VideoGenerator.cv2.waitKey', return_value=-1) as wait_key, \
              mock.patch('robotdataprocess.utils.VideoGenerator.cv2.imshow') as imshow, \
              mock.patch('robotdataprocess.utils.VideoGenerator.cv2.destroyAllWindows'):
-            gen.generate([np.array([0.0, 1.0])], [np.array([[0.0, 0.0], [1.0, 1.0]])], [(1, 2, 3)],
-                         video_duration_sec=1.0)
+            gen.generate_traj_video_overlaid_on_env([np.array([0.0, 1.0])], [np.array([[0.0, 0.0], [1.0, 1.0]])],
+                                                    [(1, 2, 3)], video_duration_sec=1.0)
         self.assertEqual(imshow.call_count, 3)
         self.assertEqual(wait_key.call_args_list, [mock.call(333)] * 3)
 

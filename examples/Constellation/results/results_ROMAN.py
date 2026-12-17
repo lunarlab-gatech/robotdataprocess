@@ -17,7 +17,7 @@ def make_viz_config() -> RobotGroupViz:
         "UGV Run 0": "#D53C34",
         "UGV Run 1": "#FF9500",
         "UAV Run 0": "#2B5EC5",
-        "UAV Run 1": "#8AACF2",
+        "UAV Run 1": "#8AE4F2",
     }
     return RobotGroupViz(
         name_map=name_map,

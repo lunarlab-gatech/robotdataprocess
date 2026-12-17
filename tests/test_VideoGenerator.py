@@ -295,9 +295,9 @@ class TestGenerate(unittest.TestCase):
         ts = [np.array([0.0, 1.0])]
         xy = [np.array([[0.0, 0.0], [1.0, 1.0]])]
         with self.assertRaises(ValueError):
-            gen.generate(ts, xy, [(255, 0, 0), (0, 255, 0)], video_duration_sec=1.0)
+            gen.generate_traj_video_overlaid_on_env(ts, xy, [(255, 0, 0), (0, 255, 0)], video_duration_sec=1.0)
         with self.assertRaises(ValueError):
-            gen.generate(ts, xy, [(255, 0, 0)], video_duration_sec=1.0, names=['a', 'b'])
+            gen.generate_traj_video_overlaid_on_env(ts, xy, [(255, 0, 0)], video_duration_sec=1.0, names=['a', 'b'])
 
     def test_save_to_file(self):
         """ Test that generate() saves a non-empty video file when save_path is given. """
@@ -310,8 +310,8 @@ class TestGenerate(unittest.TestCase):
             xy1 = np.array([[1.0, 1.0], [5.0, 3.0], [8.0, 5.0]])
             ts2 = np.array([0.5, 1.5])
             xy2 = np.array([[2.0, 4.0], [7.0, 1.0]])
-            gen.generate([ts1, ts2], [xy1, xy2], [(255, 0, 0), (0, 255, 0)],
-                         video_duration_sec=1.0, names=['R1', 'R2'], title='Test')
+            gen.generate_traj_video_overlaid_on_env([ts1, ts2], [xy1, xy2], [(255, 0, 0), (0, 255, 0)],
+                                                    video_duration_sec=1.0, names=['R1', 'R2'], title='Test')
             self.assertTrue(os.path.exists(tmp_path))
             self.assertGreater(os.path.getsize(tmp_path), 0)
         finally:
@@ -330,7 +330,7 @@ class TestGenerate(unittest.TestCase):
                 ts = np.array([0.0, 1.0])
                 xy = np.array([[0.0, 0.0], [1.0, 1.0]])
                 with self.assertRaises(ValueError):
-                    gen.generate([ts], [xy], [(255, 0, 0)], video_duration_sec=1.0)
+                    gen.generate_traj_video_overlaid_on_env([ts], [xy], [(255, 0, 0)], video_duration_sec=1.0)
             finally:
                 os.chmod(tmp_dir, 0o700)
 
@@ -343,7 +343,8 @@ class TestGenerate(unittest.TestCase):
         xy1 = np.array([[1.0, 1.0], [1.0, 1.0]])
         ts2 = np.array([0.0, 2.0])  # spans the whole video
         xy2 = np.array([[8.0, 5.0], [8.0, 5.0]])
-        gen.generate([ts1, ts2], [xy1, xy2], [(255, 0, 0), (0, 255, 0)], video_duration_sec=1.0)  # 5 frames spanning [0, 2]
+        gen.generate_traj_video_overlaid_on_env([ts1, ts2], [xy1, xy2], [(255, 0, 0), (0, 255, 0)],
+                                                video_duration_sec=1.0)  # 5 frames spanning [0, 2]
 
         last_frame = mock_imshow.call_args_list[-1].args[1]
         px = gen._world_to_pixel(np.array([1.0, 1.0]))
@@ -360,7 +361,7 @@ class TestGenerate(unittest.TestCase):
         gen = self._make_generator(save_path=None)
         ts = np.array([0.0, 1.0, 2.0])
         xy = np.array([[1.0, 1.0], [5.0, 3.0], [8.0, 5.0]])
-        gen.generate([ts], [xy], [(255, 0, 0)], video_duration_sec=1.0)  # 5 frames at fps=5
+        gen.generate_traj_video_overlaid_on_env([ts], [xy], [(255, 0, 0)], video_duration_sec=1.0)  # 5 frames at fps=5
 
         self.assertEqual(mock_imshow.call_count, 5)
         mock_destroy_all_windows.assert_called_once()
@@ -374,7 +375,7 @@ class TestGenerate(unittest.TestCase):
         gen = self._make_generator(save_path=None)
         ts = np.array([0.0, 1.0, 2.0])
         xy = np.array([[1.0, 1.0], [5.0, 3.0], [8.0, 5.0]])
-        gen.generate([ts], [xy], [(255, 0, 0)], video_duration_sec=1.0)  # 5 frames at fps=5
+        gen.generate_traj_video_overlaid_on_env([ts], [xy], [(255, 0, 0)], video_duration_sec=1.0)  # 5 frames at fps=5
 
         self.assertEqual(mock_imshow.call_count, 1)
         mock_destroy_all_windows.assert_called_once()

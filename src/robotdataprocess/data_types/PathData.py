@@ -689,6 +689,8 @@ class PathData(SequentialData):
         expected) followed by its position in mm. Its second line is the frame rate, and frames where the object was
         not tracked are blank and dropped.
 
+        NOTE: This function has not been human-verified yet.
+
         Args:
             csv_path (Path | str): Path to the CSV export.
             xcp_path (Path | str): Path to the same capture's .xcp, for its start and end times (see
@@ -1323,8 +1325,8 @@ class PathData(SequentialData):
                                     fade_trail_decay=fade_trail_decay, fade_trail_floor=fade_trail_floor,
                                     constant_trail_width_px=constant_trail_width_px,
                                     fade_trail_width_px=fade_trail_width_px)
-        generator.generate(timestamps_list, xy_list, colors_bgr, video_duration_sec,
-                            names=nameList if legend else None, title=title)
+        generator.generate_traj_video_overlaid_on_env(timestamps_list, xy_list, colors_bgr, video_duration_sec,
+                                                      names=nameList if legend else None, title=title)
 
     def visualize_3D(self, otherList: List[PathData], titles: List[str], axes_length: Union[float, List[float]] = 10.0, axes_interval: Union[int, List[int]] = 1000, save_path: Optional[Union[Path, str]] = None):
         """

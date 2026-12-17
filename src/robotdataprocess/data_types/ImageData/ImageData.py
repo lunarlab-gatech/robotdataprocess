@@ -6,7 +6,6 @@ import cv2
 import decimal
 from decimal import Decimal
 from enum import Enum
-from ...utils.math_utils import nearest_index
 from ...utils.ModuleImporter import ModuleImporter
 import numpy as np
 from numpy.lib.format import open_memmap
@@ -496,25 +495,10 @@ class ImageData(SequentialData):
         if self.encoding != ImageData.ImageEncoding.Mono8 and self.encoding != ImageData.ImageEncoding.RGB8 \
                 and self.encoding != ImageData.ImageEncoding.BGR8:
             raise NotImplementedError(f"Only Mono8, RGB8 & BGR8 encoding currently supported for to_mp4, not {self.encoding}")
-        if self.len() < 2:
-            raise ValueError("Cannot resample with fewer than 2 timestamps.")
 
-        # Scale source timestamps into [0, video_duration_sec]
-        source_times = self.timestamps.astype(np.float64)
-        scale = video_duration_sec / (source_times[-1] - source_times[0])
-        scaled_source_times = (source_times - source_times[0]) * scale
-
-        # Build the evenly-spaced output sample times, and find each one's nearest source frame
-        num_output_frames = max(int(round(fps * video_duration_sec)), 1)
-        output_times = np.linspace(0.0, video_duration_sec, num_output_frames, endpoint=False)
-        frame_indices = nearest_index(scaled_source_times, output_times)
-
-        gaps = np.abs(scaled_source_times[frame_indices] - output_times)
-        if np.any(gaps > max_frame_time_margin_sec):
-            worst = int(np.argmax(gaps))
-            raise ValueError(
-                f"No source frame within max_frame_time_margin_sec ({max_frame_time_margin_sec:.4f}s) of output "
-                f"sample at {output_times[worst]:.4f}s (nearest is {gaps[worst]:.4f}s away).")
+        # Pick the source frame for each output sample, with the whole source fitted into video_duration_sec
+        frame_indices: np.ndarray = VideoGenerator.select_frame_indices(self.timestamps, fps, video_duration_sec,
+                                                                        max_frame_time_margin_sec)
 
         # Write each selected image as a video frame (converting it to BGR8 first)
         conversion = ImageData.ImageEncoding.get_encoding_conversion(self.encoding, ImageData.ImageEncoding.BGR8)

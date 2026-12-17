@@ -408,7 +408,7 @@ class TestPathDataLock(unittest.TestCase):
         self.assertEqual(kwargs['dot_radius_px'], 8.0)
         self.assertEqual(kwargs['fade_trail_decay'], 0.80)
 
-        gen_args, gen_kwargs = mock_gen.return_value.generate.call_args
+        gen_args, gen_kwargs = mock_gen.return_value.generate_traj_video_overlaid_on_env.call_args
         timestamps_list, xy_list, colors_bgr, duration = gen_args
         np.testing.assert_array_equal(timestamps_list[0], [10.0, 10.5, 11.25])
         np.testing.assert_array_equal(timestamps_list[1], [0.5, 1.5])
