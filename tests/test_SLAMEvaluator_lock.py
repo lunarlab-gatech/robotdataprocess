@@ -902,6 +902,7 @@ class TestRunEvaluationEndToEndLock(unittest.TestCase):
             files.append(f'traj/est_and_gt/all_methods_clean/traj_{group}.pdf')
             for method in ('M1', 'M2'):
                 files.append(f'traj/est_and_gt/individual_methods/traj_{group}_{method}.pdf')
+                files.append(f'traj/est_and_gt/individual_methods_and_color_gt/traj_{group}_{method}.pdf')
                 files.append(f'traj/gt/traj_{group}_{method}_onlyGT.pdf')
         for mode in self.MODES:
             files.extend([f'{mode}/lc_tables.pdf', f'{mode}/lc_tables.tex'])

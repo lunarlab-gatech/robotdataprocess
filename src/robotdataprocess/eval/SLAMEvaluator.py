@@ -602,22 +602,24 @@ class SLAMEvaluator:
         yaw_rotation_deg = viz_config.yaw_rotation_deg
 
         base_dir = Path(base_dir)
-        est_and_gt_dir = base_dir / 'traj' / 'est_and_gt' / 'individual_methods'
         gt_dir = base_dir / 'traj' / 'gt'
-        est_and_gt_dir.mkdir(parents=True, exist_ok=True)
         gt_dir.mkdir(parents=True, exist_ok=True)
         file_label: str = SLAMEvaluator.label_to_filename(label)
 
-        # Plot the results in 2D (Configuration for Figure 10) — LC-independent, saved once
+        # Plot the results in 2D (Configuration for Figure 10) — LC-independent, saved once with light GT and once
+        # with GT colored like the GT-only figure
         dataList  = [d for est, gt in zip(est_data_align_list, gt_data_align_list) for d in (est, gt)]
         isGTList  = [b for _ in robot_names for b in (False, True)]
         nameList  = [name_map[rn] for rn in robot_names for _ in range(2)]
         colorList = [robot_name_to_color[name] for name in nameList]
-        PathData.visualize_2D(dataList, isGTList, colorList, nameList, no_background=True, line_width=2.0, show_grid=True,
-                        background_image_path=image_path, background_image_x_edge=x_edge,
-                        background_image_extent_offsets=image_extent_offsets,
-                        yaw_rotation_deg=yaw_rotation_deg,
-                        save_path=str(est_and_gt_dir / f'traj_{file_label}_{method}.pdf'))
+        for dir_name, gt_lightness in (('individual_methods', 3), ('individual_methods_and_color_gt', 8)):
+            est_and_gt_dir: Path = base_dir / 'traj' / 'est_and_gt' / dir_name
+            est_and_gt_dir.mkdir(parents=True, exist_ok=True)
+            PathData.visualize_2D(dataList, isGTList, colorList, nameList, no_background=True, line_width=2.0,
+                                  show_grid=True, background_image_path=image_path, background_image_x_edge=x_edge,
+                                  background_image_extent_offsets=image_extent_offsets,
+                                  gt_color_lightness_range_val=gt_lightness, yaw_rotation_deg=yaw_rotation_deg,
+                                  save_path=str(est_and_gt_dir / f'traj_{file_label}_{method}.pdf'))
 
         # Plot only GT in 2D
         # TODO: Save once per group from the full GT, since this only differs per method in its cropping
@@ -1457,8 +1459,9 @@ class SLAMEvaluator:
         every group. With ``figure_output_level=FigureOutputLevel.ESSENTIAL``, only the grouping-root
         summary tables, the ``traj/est_and_gt/all_methods/`` and ``all_methods_clean/`` figures, and one ``lc_tables.pdf``/``lc_tables.tex``
         per ``LoopClosureFilterMode`` are written, skipping every other per-group figure
-        (``traj/est_and_gt/individual_methods/``, ``traj/gt/``, ``traj_lc/``, ``lc/``, ``lc_success_rate/``,
-        ``lc_with_context/``, ``lc_side_by_side/``, ``lc_sep/``, ``lc_sep_inl/``, ``traj_lc_comb/``).
+        (``traj/est_and_gt/individual_methods/``, ``individual_methods_and_color_gt/``, ``traj/gt/``, ``traj_lc/``,
+        ``lc/``, ``lc_success_rate/``, ``lc_with_context/``, ``lc_side_by_side/``, ``lc_sep/``, ``lc_sep_inl/``,
+        ``traj_lc_comb/``).
 
         For each robot group across all run names:
         - Loads its :class:`SLAMData` and computes merged RMS ATE (pre- and post-optimize) in parallel.
@@ -1496,6 +1499,7 @@ class SLAMEvaluator:
             summary tables; ``data_size_table.tex`` — standalone LaTeX version of both tables
         - ``mg_match_table.pdf`` — MG two-stage matcher stage-count summary table
         - ``traj/est_and_gt/individual_methods/`` — per-group, per-method estimated vs. GT trajectory plots
+        - ``traj/est_and_gt/individual_methods_and_color_gt/`` — the same plots with GT colored like ``traj/gt/``
         - ``traj/est_and_gt/all_methods/``        — per-group overlay of every method's estimated trajectories on GT
         - ``traj/est_and_gt/all_methods_clean/``  — the same overlays in the HERCULES paper (Figure 10) style
         - ``traj/gt/``                            — per-group, per-method GT-only trajectory plots

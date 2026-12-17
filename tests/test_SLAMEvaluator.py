@@ -213,6 +213,7 @@ class TestVisualizeMergedAte(TestCalculateMergedAte):
 
         expected_files = [
             'traj/est_and_gt/individual_methods/traj_RA-RB_ROMAN.pdf',
+            'traj/est_and_gt/individual_methods_and_color_gt/traj_RA-RB_ROMAN.pdf',
             'traj/gt/traj_RA-RB_ROMAN_onlyGT.pdf',
             'ALL/traj_lc/traj_lc_RA-RB_ROMAN.pdf',
             'ONLY_INTER_LC/traj_lc/traj_lc_RA-RB_ROMAN.pdf',
@@ -238,12 +239,42 @@ class TestVisualizeMergedAte(TestCalculateMergedAte):
 
         expected_files = [
             'traj/est_and_gt/individual_methods/traj_RA_ROMAN.pdf',
+            'traj/est_and_gt/individual_methods_and_color_gt/traj_RA_ROMAN.pdf',
             'traj/gt/traj_RA_ROMAN_onlyGT.pdf',
         ]
         for rel_path in expected_files:
             path = self.figures_dir / rel_path
             self.assertTrue(path.is_file(), f"Expected figure not saved: {path}")
             self.assertGreater(path.stat().st_size, 0, f"Figure saved but empty: {path}")
+
+    def test_color_gt_figure_matches_individual_methods_but_with_the_gt_figures_lightness(self):
+        """ Same estimates and GT, colors and names as individual_methods, its GT at the gt/ figure's lightness. """
+        viz_config = RobotGroupViz(
+            name_map=None, robot_name_to_color={"robotA": "#FFA501", "robotB": "#0014FF"},
+            image_path=None, image_x_edge=None, image_extent_offsets=None,
+        )
+        slam_data = self._build_slam_data(['robotA', 'robotB'])
+        result = SLAMEvaluator.calculate_merged_ate(slam_data, self._load_gt_data_fn, rpe_delta=1.0)
+        with unittest.mock.patch.object(PathData, 'visualize_2D', wraps=PathData.visualize_2D) as spy:
+            SLAMEvaluator.save_merged_ate_figures(
+                slam_data, result, self.METHOD, 'RA-RB', self._load_gt_data_fn, self.figures_dir, viz_config)
+        calls = {Path(c.kwargs['save_path']).relative_to(self.figures_dir).parent.name: c for c in spy.call_args_list}
+        plain, color_gt = calls['individual_methods'], calls['individual_methods_and_color_gt']
+        self.assertEqual(Path(color_gt.kwargs['save_path']).name, 'traj_RA-RB_ROMAN.pdf')
+        self.assertEqual(plain.kwargs.get('gt_color_lightness_range_val', 3), 3)
+        self.assertEqual(color_gt.kwargs['gt_color_lightness_range_val'], 8)
+        self.assertEqual(calls['gt'].kwargs['gt_color_lightness_range_val'], 8)
+        expected_data = [result.est_align_list[0], result.gt_align_list[0], result.est_align_list[1],
+                         result.gt_align_list[1]]
+        for figure in (plain, color_gt):
+            data, is_gt, colors, names = figure.args
+            self.assertEqual([id(d) for d in data], [id(d) for d in expected_data])
+            self.assertEqual(is_gt, [False, True, False, True])
+            self.assertEqual(colors, ["#FFA501", "#FFA501", "#0014FF", "#0014FF"])
+            self.assertEqual(names, ["robotA", "robotA", "robotB", "robotB"])
+        differing: tuple = ('save_path', 'gt_color_lightness_range_val')
+        self.assertEqual({k: v for k, v in color_gt.kwargs.items() if k not in differing},
+                         {k: v for k, v in plain.kwargs.items() if k not in differing})
 
 
 @unittest.skipIf(os.getenv("SKIP_PURE_PYTHON_TESTS") == "True", "Skipping pure python tests")

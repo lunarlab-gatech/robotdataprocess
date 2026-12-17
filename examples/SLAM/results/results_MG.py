@@ -118,13 +118,18 @@ def _make_kimera_multi_groups(mode: GroupingMode) -> List[RobotGroup]:
     return _make_groups("kimera_multi", seqs, mode)
 
 def _make_constellation_groups(mode: GroupingMode) -> List[RobotGroup]:
-    """Builds Constellation's robot group: its 2 robots aligned, which is also its single pair."""
+    """
+    Builds Constellation's robot groups per version: its 2 robots aligned (also its single pair), or for V1.7 its two
+    runs of each robot aligned, or all 6 pairs.
+    """
     robots = ("Go2", "Thunderstrike")
+    runs = ("Go2_Run0", "Go2_Run1", "Thunderstrike_Run0", "Thunderstrike_Run1")
     excluded_pairs = [] # All overlap
     seqs = [
         ("V1.0", "V1.0", robots, _constellation.make_viz_config(), excluded_pairs),
         ("V1.1", "V1.1", robots, _constellation.make_viz_config(), excluded_pairs),
         ("V1.3", "V1.3", robots, _constellation.make_viz_config(), excluded_pairs),
+        ("V1.7", "V1.7", runs, _constellation.make_viz_config(), excluded_pairs),
     ]
     return _make_groups("constellation", seqs, mode)
 
@@ -142,17 +147,17 @@ def main():
 
     See :meth:`SLAMEvaluator.run_evaluation` for the outputs produced.
     """
-    mode = GroupingMode.GLOBAL
+    mode = GroupingMode.PAIRWISE_SEQ
     only_heterogeneous = False
     all_dir_name = "heterogeneous" if only_heterogeneous else "all"
 
     if mode == GroupingMode.GLOBAL or mode == GroupingMode.PAIRWISE_EVERY:
-        robot_groups = (_make_hercules_groups(mode) + _make_airmuseum_groups(mode))
+        robot_groups = (_make_constellation_groups(mode) )#_make_hercules_groups(mode) + _make_airmuseum_groups(mode))
                         # + _make_kimera_multi_groups(mode) + _make_constellation_groups(mode))
         output_dir = Path(all_dir_name) / mode.name.lower()
     elif mode == GroupingMode.PAIRWISE_SEQ:
         dataset_name = "constellation"
-        dataset_seq = "V1.3"
+        dataset_seq = "V1.7"
         group_fns_by_dataset_name: Dict[str, Callable[[GroupingMode], List[RobotGroup]]] = {
             "airmuseum": _make_airmuseum_groups,
             "hercules": _make_hercules_groups,
@@ -169,23 +174,24 @@ def main():
     dataset_name_by_seq = {group.dataset_seq: group.dataset_name for group in robot_groups}
 
     max_size_40 = {"submap_align_params.submap_max_size": 40}
-    methods = [SLAMMethod("SLIDEMATCH", "SlideMatch", "SLIDEMATCH", "#621D13"),
-               SLAMMethod("SLIDEGRAPH", "SlideGraph", "SLIDEGRAPH", "#D53C34"),
-               SLAMMethod("ROMAN_O", "ROMAN", "ROMAN_O", "#FF9500"),
+    methods = [#SLAMMethod("SLIDEMATCH", "SlideMatch", "SLIDEMATCH", "#621D13"),
+               #SLAMMethod("SLIDEGRAPH", "SlideGraph", "SLIDEGRAPH", "#D53C34"),
+               #SLAMMethod("ROMAN_O", "ROMAN", "ROMAN_O", "#FF9500"),
                #SLAMMethod("MG_SM", "MeronomyMatcher (No POA - One Stage)", "MG_SM", "#12C1CA"),
                #SLAMMethod("MG_TS_SM", "MeronomyMatcher (No POA - Two Stage)", "MG_TS_SM", ""),
                SLAMMethod("MG_TS_POA_POST_3r_SM", "MeronomyMatcher", "MG_TS_POA_POST_3r_SM", "#2B5EC5"),]
 
     user = getpass.getuser()
-    figures_base_dir = Path('/home/' + user + '/Research/robotdataprocess/figures')
-    roman_root = Path('/home/' + user + '/Research/ROMAN_DEVEL')
+    figures_base_dir = Path('/home/' + user + '/Desktop/robotdataprocess_results')
+    roman_root = Path('/home/' + user + '/Research/constellation-nexus/codebases/meronomygraph_ros2_ws/src/'
+                      'meronomygraph_ros2/MeronomyGraph')
     critical_invocation_params = {"use_lidar": False, "use_gt_odom": False}
 
     SLAMEvaluator.run_evaluation(roman_root, output_dir, methods, robot_groups,
                              critical_invocation_params, figures_base_dir,
                              GroundTruthLoader(dataset_name_by_seq, Path('/media') / user / 'T73'),
                              failure_extent_fraction=0.10,
-                             figure_output_level=FigureOutputLevel.ESSENTIAL)
+                             figure_output_level=FigureOutputLevel.EVERY)
 
 if __name__ == "__main__":
     if "--profile" in sys.argv:
